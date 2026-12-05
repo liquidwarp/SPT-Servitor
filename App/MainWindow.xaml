@@ -21,7 +21,13 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <TextBlock Text="Servitor" Style="{ThemeResource TitleTextBlockStyle}"/>
+        <StackPanel Spacing="4">
+            <TextBlock Text="Servitor" Style="{ThemeResource TitleTextBlockStyle}"/>
+            <SelectorBar x:Name="ModeSelector" AutomationProperties.Name="Archive operation">
+                <SelectorBarItem x:Name="InstallMode" Text="Install" AutomationProperties.Name="Install mode"/>
+                <SelectorBarItem x:Name="UninstallMode" Text="Uninstall" AutomationProperties.Name="Uninstall mode"/>
+            </SelectorBar>
+        </StackPanel>
         <Grid Grid.Row="1" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
@@ -61,7 +67,7 @@
                 <RowDefinition x:Name="CleanupHeight" Height="*"/>
             </Grid.RowDefinitions>
             <StackPanel Orientation="Horizontal" Spacing="12">
-                <TextBlock Text="Installation" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
+                <TextBlock x:Name="OperationHeading" Text="Installation" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
                 <Button x:Name="ToggleInstall" Click="ToggleAllInstall"/>
             </StackPanel>
             <ListView x:Name="Files" Grid.Row="1" AutomationProperties.Name="Copy preview" SelectionMode="None"

@@ -6,6 +6,91 @@ namespace Servitor.Tests;
 public sealed class LifecycleTests
 {
     [Fact]
+    public void UninstallReviewsModifiedAndAbsentFilesAndOffersScopedCleanup()
+    {
+        using var w = new Workspace();
+        var archive = w.Zip(w.Payload());
+        w.Review(archive).Apply();
+        var client = w.Write(Workspace.Client, "local edit");
+        File.Delete(Path.Combine(w.Game, Workspace.OldData));
+        var preset = w.Write(Workspace.Preset, "keep");
+        var license = w.Write("BepInEx/plugins/Fixture/LICENSE.md", "license");
+        var sibling = w.Write("BepInEx/plugins/Other/extra.dll", "unrelated");
+        var imported = new ArchiveLibrary(w.Game).Import(archive);
+        var review = imported.Preview(DeploymentMode.Uninstall);
+        Assert.Contains(review.Changes, c => c.Path == Workspace.Client && c.State == FileState.RemoveModified);
+        Assert.Contains(review.Changes, c => c.Path == Workspace.Server && c.State == FileState.Remove);
+        Assert.Contains(review.Changes, c => c.Path == Workspace.OldData && !c.CanSelect);
+        Assert.Contains(review.Changes, c => c.Path == Workspace.Preset && c.OptionalExtra);
+        Assert.DoesNotContain(review.Changes, c => c.Path.EndsWith("LICENSE.md") || c.Path.Contains("/Other/"));
+
+        review.Apply([Workspace.Server], []);
+        Assert.Equal("local edit", File.ReadAllText(client));
+        Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Server)));
+        imported.Preview(DeploymentMode.Uninstall).Apply();
+        Assert.False(File.Exists(client));
+        Assert.True(File.Exists(preset));
+        var cleanup = imported.Preview(DeploymentMode.Uninstall);
+        Assert.True(cleanup.HasActions);
+        cleanup.Apply([], ["SPT_Runtime/user/mods/Fixture/presets"]);
+        Assert.False(Directory.Exists(Path.Combine(w.Game, "SPT_Runtime/user/mods/Fixture")));
+        Assert.True(Directory.Exists(Path.Combine(w.Game, "SPT_Runtime/user/mods")));
+        Assert.Equal("license", File.ReadAllText(license));
+        Assert.Equal("unrelated", File.ReadAllText(sibling));
+        Assert.True(File.Exists(archive));
+        Assert.True(File.Exists(Path.Combine(w.Game, "Servitor/archives", Path.GetFileName(archive))));
+        Assert.False(imported.Preview(DeploymentMode.Uninstall).HasActions);
+    }
+
+    [Fact]
+    public void UninstallRechecksReviewedFilesAndRollsBackAnInterruptedRemoval()
+    {
+        using var w = new Workspace();
+        var archive = w.Zip(w.Payload());
+        w.Review(archive).Apply();
+        var preset = w.Write(Workspace.Preset, "keep");
+        var imported = new ArchiveLibrary(w.Game).Import(archive);
+        var stale = imported.Preview(DeploymentMode.Uninstall);
+        var client = w.Write(Workspace.Client, "new local edit");
+        Assert.Throws<IOException>(() => stale.Apply(cleanup: true));
+        var review = imported.Preview(DeploymentMode.Uninstall);
+        using (File.OpenRead(client))
+            Assert.ThrowsAny<IOException>(() => review.Apply(cleanup: true));
+        Assert.True(File.Exists(Path.Combine(w.Game, Workspace.Server)));
+        Assert.Equal("keep", File.ReadAllText(preset));
+        Assert.Equal("new local edit", File.ReadAllText(client));
+        Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(w.Game, "Servitor/staging")));
+        review.Apply(cleanup: true);
+        Assert.False(File.Exists(client));
+        Assert.False(File.Exists(preset));
+    }
+
+    [Fact]
+    public void UninstallTreatsTypeConflictsAsOptionalOnlyInModFolders()
+    {
+        using var w = new Workspace();
+        var payload = w.Payload();
+        payload["BepInEx/plugins/spt/module.dll"] = [7];
+        payload["Tool/bin/a.exe"] = [3];
+        var archive = w.Zip(payload);
+        var dirContent = w.Write(Workspace.Client + "/keep.ini", "local");
+        var wrongType = w.Write("SPT_Runtime/user/mods/Fixture", "local");
+        var stock = w.Write("BepInEx/plugins/spt/core.dll", "stock");
+        var tool = w.Write("Tool", "keep");
+        var review = Deployment.Preview(w.Game, archive, DeploymentMode.Uninstall);
+        Assert.False(review.RequiresCleanup);
+        review.Apply();
+        Assert.True(File.Exists(dirContent));
+        Assert.True(File.Exists(wrongType));
+        Assert.DoesNotContain(review.Changes, c => c.Path == "SPT_Runtime/user/mods/Fixture");
+        review.Apply([], [Workspace.Client]);
+        Assert.False(File.Exists(dirContent));
+        Assert.True(File.Exists(wrongType));
+        Assert.True(File.Exists(stock));
+        Assert.True(File.Exists(tool));
+    }
+
+    [Fact]
     public void MissingGameMarkerStopsPreparationAndAnOutstandingInstall()
     {
         using var w = new Workspace();

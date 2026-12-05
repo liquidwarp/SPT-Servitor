@@ -1,7 +1,8 @@
 namespace Servitor.Core;
 
+public enum DeploymentMode { Install, Uninstall }
 public enum InstallState { New, Matching, Partial }
-public enum FileState { New, NewDirectory, Matching, Different, ExtraFile, ExtraDirectory }
+public enum FileState { New, NewDirectory, Matching, Different, ExtraFile, ExtraDirectory, Remove, RemoveModified, Missing }
 
 public sealed record Change(string Path, FileState State, FileFingerprint? Before)
 {
@@ -9,6 +10,7 @@ public sealed record Change(string Path, FileState State, FileFingerprint? Befor
     public string? BlockingInstallPath { get; init; }
     public bool RequiredRemoval => BlockingInstallPath != null;
     public bool OptionalExtra => Extra && !RequiredRemoval;
+    public bool CanSelect => State is not (FileState.Matching or FileState.Missing);
     internal (long Size, DateTime Written)? ExtraStamp { get; init; }
     public string PreviewText(bool cleanup) => State switch
     {
@@ -16,6 +18,9 @@ public sealed record Change(string Path, FileState State, FileFingerprint? Befor
         FileState.Different => $"Overwrite → {Path}",
         FileState.Matching => $"Skip → {Path}",
         FileState.NewDirectory => $"Create folder → {Path}/",
+        FileState.Remove => $"Remove → {Path}",
+        FileState.RemoveModified => $"Remove modified file → {Path}",
+        FileState.Missing => $"Already absent → {Path}",
         FileState.ExtraDirectory when RequiredRemoval => $"Remove blocking folder → {Path}/",
         FileState.ExtraFile when RequiredRemoval => $"Remove blocking file → {Path}",
         FileState.ExtraDirectory => $"{(cleanup ? "Remove" : "Keep")} extra folder → {Path}/",
@@ -33,16 +38,20 @@ public sealed class Deployment
     public IReadOnlyList<Change> Changes { get; }
     public IReadOnlyList<ArchiveMatch> ArchiveMatches { get; }
     public InstallState State { get; }
+    public DeploymentMode Mode { get; }
+    public bool HasActions { get; }
     public bool RequiresCleanup => Changes.Any(c => c.RequiredRemoval);
 
-    private Deployment(string game, Release release, List<Change> changes, IReadOnlyList<ArchiveMatch> matches)
+    private Deployment(string game, Release release, List<Change> changes, IReadOnlyList<ArchiveMatch> matches, DeploymentMode mode)
     {
         this.game = game;
         this.release = release;
+        Mode = mode;
         ArchiveMatches = matches;
         Changes = changes.OrderBy(c => c.Path, GamePaths.Comparer).ThenBy(c => c.State).ToArray();
-        State = changes.All(c => c.State is FileState.New or FileState.NewDirectory) ? InstallState.New :
-            changes.All(c => c.State == FileState.Matching) ? InstallState.Matching : InstallState.Partial;
+        HasActions = changes.Any(c => c.CanSelect);
+        State = changes.All(c => c.State is FileState.New or FileState.NewDirectory or FileState.Missing) ? InstallState.New :
+            changes.All(c => c.State is FileState.Matching or FileState.Remove) ? InstallState.Matching : InstallState.Partial;
     }
 
     public static string PrepareGameFolder(string folder)
@@ -53,7 +62,8 @@ public sealed class Deployment
         return game;
     }
 
-    public static Deployment Preview(string game, string archive) => new ArchiveLibrary(game).Preview(archive);
+    public static Deployment Preview(string game, string archive, DeploymentMode mode = DeploymentMode.Install) =>
+        new ArchiveLibrary(game).Preview(archive, mode);
 
     internal static void ValidateLayout(Release release)
     {
@@ -64,9 +74,10 @@ public sealed class Deployment
     }
 
     internal static Deployment Compare(string game, Release release, IReadOnlyList<ArchiveMatch> matches,
-        HashSet<string>? selectedExtras = null, HashSet<string>? installPaths = null)
+        DeploymentMode mode, HashSet<string>? selectedExtras = null, HashSet<string>? installPaths = null)
     {
         game = GamePaths.GameRoot(game);
+        bool uninstall = mode == DeploymentMode.Uninstall;
         var changes = new List<Change>();
         var parents = selectedExtras?.SelectMany(GamePaths.Parents).ToHashSet(GamePaths.Comparer);
         foreach (var (relative, entry) in release.Files)
@@ -76,10 +87,14 @@ public sealed class Deployment
             if (GamePaths.Comparer.Equals(target, release.Archive))
                 throw new IOException($"The selected archive occupies its own destination: {relative}");
             var before = File.Exists(target) ? FileFingerprint.Read(target) : (FileFingerprint?)null;
-            var state = before == null ? FileState.New :
-                before == entry ? FileState.Matching : FileState.Different;
+            var state = before switch
+            {
+                null => uninstall ? FileState.Missing : FileState.New,
+                { } installed when installed == entry => uninstall ? FileState.Remove : FileState.Matching,
+                _ => uninstall ? FileState.RemoveModified : FileState.Different
+            };
             changes.Add(new(relative, state, before));
-            if (Directory.Exists(target))
+            if (!uninstall && Directory.Exists(target))
             {
                 if (!GamePaths.InsideModFolder(relative) || GamePaths.InStockPluginFolder(relative))
                     throw new IOException($"A folder occupies the archive destination: {relative}");
@@ -92,7 +107,7 @@ public sealed class Deployment
 
         foreach (var folder in release.Folders)
         {
-            bool install = installPaths == null || installPaths.Contains(folder);
+            bool install = !uninstall && (installPaths == null || installPaths.Contains(folder));
             bool modFolder = GamePaths.IsModFolder(folder);
             bool scanExtras = modFolder && (parents == null || parents.Contains(folder)) &&
                 !GamePaths.InStockPluginFolder(folder);
@@ -110,7 +125,7 @@ public sealed class Deployment
             else if (scanExtras && Directory.Exists(path))
                 CollectExtras(path, blockingInstallPath: null, wholeFolder: selectedExtras == null);
         }
-        return new(game, release, changes, matches);
+        return new(game, release, changes, matches, mode);
 
         bool CollectExtras(string directory, string? blockingInstallPath, bool wholeFolder = true)
         {
@@ -126,8 +141,8 @@ public sealed class Deployment
                     throw new IOException($"Linked paths are unsupported: {relative}");
                 if (attributes.HasFlag(FileAttributes.Directory))
                 {
-                    // A directory occupying an archive file is handled with its required removals above.
-                    if (release.Files.ContainsKey(relative)) continue;
+                    // Install reviewed this directory as a blocker. Uninstall can offer its contents as extras.
+                    if (!uninstall && release.Files.ContainsKey(relative)) continue;
                     bool keepForLicense = CollectExtras(path, blockingInstallPath, wholeFolder: include);
                     containsLicense |= keepForLicense;
                     if (include && !keepForLicense && !release.Folders.Contains(relative) && !release.Archive.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -135,7 +150,7 @@ public sealed class Deployment
                 }
                 else if (blockingInstallPath == null && GamePaths.IsLicenseFile(relative))
                     containsLicense = true;
-                else if (include && !release.Files.ContainsKey(relative) && !release.Folders.Contains(relative) && !GamePaths.Comparer.Equals(path, release.Archive))
+                else if (include && !release.Files.ContainsKey(relative) && (uninstall || !release.Folders.Contains(relative)) && !GamePaths.Comparer.Equals(path, release.Archive))
                     AddExtraFile(relative, path, blockingInstallPath);
             }
             return containsLicense;
@@ -165,7 +180,7 @@ public sealed class Deployment
         var paths = selectedInstallPaths.ToHashSet(GamePaths.Comparer);
         if (!paths.IsSubsetOf(Changes.Where(c => !c.Extra).Select(c => c.Path)))
             throw new ArgumentException("Select only archive paths from this review.", nameof(selectedInstallPaths));
-        paths.UnionWith(paths.ToArray().SelectMany(GamePaths.Parents));
+        if (Mode == DeploymentMode.Install) paths.UnionWith(paths.ToArray().SelectMany(GamePaths.Parents));
         ApplySelection(paths, OptionalExtras(selectedExtras), replaceConflicts);
     }
 
@@ -186,10 +201,10 @@ public sealed class Deployment
         bool acquired;
         try { acquired = mutex.WaitOne(0); }
         catch (AbandonedMutexException) { acquired = true; }
-        if (!acquired) throw new IOException("Another installation is in progress.");
+        if (!acquired) throw new IOException("Another operation is in progress for this SPT folder.");
         try
         {
-            var fresh = Compare(game, release, ArchiveMatches, selectedExtras, installPaths);
+            var fresh = Compare(game, release, ArchiveMatches, Mode, selectedExtras, installPaths);
             var selected = Changes.Where(c => c.OptionalExtra
                     ? selectedExtras == null || selectedExtras.Contains(c.Path) || GamePaths.Parents(c.Path).Any(selectedExtras.Contains)
                     : installPaths == null || installPaths.Contains(c.BlockingInstallPath ?? c.Path))
@@ -212,7 +227,9 @@ public sealed class Deployment
                 Directory.CreateDirectory(folder);
             ModArchive.Stage(release, staging.FullName, writes);
             // Remove children before parents so a directory can become an archive file.
-            foreach (var change in Changes.Where(c => c.Extra).OrderByDescending(c => c.Path.Length))
+            var removals = Changes.Where(c => c.Extra || c.State is FileState.Remove or FileState.RemoveModified)
+                .OrderByDescending(c => c.Path.Length).ToArray();
+            foreach (var change in removals)
             {
                 var path = GamePaths.Target(game, change.Path);
                 if (change.State == FileState.ExtraDirectory)
@@ -221,6 +238,19 @@ public sealed class Deployment
                     undo.Push(() => Directory.CreateDirectory(GamePaths.Target(game, change.Path)));
                 }
                 else MoveToBackup(change, path);
+            }
+            if (Mode == DeploymentMode.Uninstall)
+            {
+                var parents = removals.SelectMany(c => GamePaths.Parents(c.Path)).Distinct(GamePaths.Comparer)
+                    .Where(p => release.Folders.Contains(p) && (GamePaths.IsModFolder(p) || GamePaths.InsideModFolder(p)) &&
+                        !GamePaths.InStockPluginFolder(p)).OrderByDescending(p => p.Length);
+                foreach (var parent in parents)
+                {
+                    var path = GamePaths.Target(game, parent);
+                    if (!Directory.Exists(path) || Directory.EnumerateFileSystemEntries(path).Any()) continue;
+                    Directory.Delete(path, recursive: false);
+                    undo.Push(() => Directory.CreateDirectory(GamePaths.Target(game, parent)));
+                }
             }
             foreach (var folder in Changes.Where(c => c.State == FileState.NewDirectory))
                 CreateDirectories(GamePaths.Target(game, folder.Path), undo);

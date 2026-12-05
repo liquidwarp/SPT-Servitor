@@ -18,7 +18,7 @@ public sealed class ImportedArchive
     }
 
     public string Path => release.Archive;
-    public Deployment Preview() => Deployment.Compare(game, release, matches);
+    public Deployment Preview(DeploymentMode mode = DeploymentMode.Install) => Deployment.Compare(game, release, matches, mode);
 }
 
 public sealed class ArchiveLibrary
@@ -48,7 +48,7 @@ public sealed class ArchiveLibrary
         UnreadableArchives = unreadable;
     }
 
-    public Deployment Preview(string archive) => Import(archive).Preview();
+    public Deployment Preview(string archive, DeploymentMode mode = DeploymentMode.Install) => Import(archive).Preview(mode);
 
     public ImportedArchive Import(string archive)
     {

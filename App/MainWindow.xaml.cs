@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.Windows.Storage.Pickers;
 using Servitor.Core;
 
@@ -10,6 +12,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly WindowFileDrop fileDrop;
     private ArchiveLibrary? library;
+    private DeploymentMode mode = DeploymentMode.Install;
     private Deployment? review;
     private bool busy;
     private bool installing;
@@ -19,13 +22,14 @@ public sealed partial class MainWindow : Window
     private bool updatingSelection;
     private ImportBatch? batch;
 
-    private sealed class ImportBatch(int selected)
+    private sealed class ImportBatch(int selected, DeploymentMode mode)
     {
         public int Selected { get; } = selected;
+        public DeploymentMode Mode { get; } = mode;
         public List<ImportedArchive> Archives { get; } = [];
         public List<string> Issues { get; } = [];
         public int Index;
-        public int Installed;
+        public int Applied;
         public int Skipped;
         public int FailedReviews;
     }
@@ -33,6 +37,8 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ModeSelector.SelectedItem = InstallMode;
+        ModeSelector.SelectionChanged += ChangeMode;
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Servitor.ico"));
         fileDrop = new(this, DropArchives);
         AppWindow.Closing += (_, args) =>
@@ -93,11 +99,19 @@ public sealed partial class MainWindow : Window
     private void UpdateButtons()
     {
         GameButton.IsEnabled = !busy && batch == null;
+        ModeSelector.IsEnabled = GameButton.IsEnabled;
         Files.IsEnabled = Extras.IsEnabled = ToggleCleanup.IsEnabled = !busy;
         ToggleInstall.IsEnabled = !busy && installRows.Any(r => r.CanSelect);
         ArchivePath.IsEnabled = BrowseButton.IsEnabled = GameButton.IsEnabled && library != null;
         fileDrop.SetEnabled(BrowseButton.IsEnabled);
         ImportButton.IsEnabled = ArchivePath.IsEnabled && !string.IsNullOrWhiteSpace(ArchivePath.Text);
+    }
+
+    private async void ChangeMode(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        mode = sender.SelectedItem == UninstallMode ? DeploymentMode.Uninstall : DeploymentMode.Install;
+        if (review != null) await Run(() => ImportArchives([ArchivePath.Text]));
+        else if (library != null) ClearReview("");
     }
 
     private void ClearReview(string message)
@@ -175,11 +189,11 @@ public sealed partial class MainWindow : Window
             if (paths.Count == 0) { ClearReview(dropIssues![0]); return; }
             ArchivePath.Text = paths[0];
             ClearReview("Comparing files…");
-            ShowReview(await Task.Run(() => library!.Preview(paths[0])));
+            ShowReview(await Task.Run(() => library!.Preview(paths[0], mode)));
             return;
         }
 
-        batch = new(total);
+        batch = new(total, mode);
         if (dropIssues != null) batch.Issues.AddRange(dropIssues);
         ArchivePath.Text = "";
         ClearReview("");
@@ -205,8 +219,8 @@ public sealed partial class MainWindow : Window
             BatchHeading.Visibility = Visibility.Visible;
             try
             {
-                var deployment = await Task.Run(archive.Preview);
-                if (skipConsecutiveMatches && deployment.State == InstallState.Matching)
+                var deployment = await Task.Run(() => archive.Preview(current.Mode));
+                if (skipConsecutiveMatches && !deployment.HasActions)
                 {
                     current.Skipped++;
                     current.Index++;
@@ -231,8 +245,9 @@ public sealed partial class MainWindow : Window
         var current = batch!;
         batch = null;
         int imported = current.Archives.Count;
-        var summary = $"{imported} of {current.Selected} archives imported · {current.Installed} installed · {current.Skipped} skipped";
-        if (current.FailedReviews > 0) summary += $" · {current.FailedReviews} failed during review or installation";
+        bool uninstall = current.Mode == DeploymentMode.Uninstall;
+        var summary = $"{imported} of {current.Selected} archives imported · {current.Applied} {(uninstall ? "uninstalled" : "installed")} · {current.Skipped} skipped";
+        if (current.FailedReviews > 0) summary += $" · {current.FailedReviews} failed during review or {(uninstall ? "uninstallation" : "installation")}";
         if (current.Index < imported) summary += $" · {imported - current.Index} left for later";
         ClearReview(summary);
         IssueText.Text = string.Join(Environment.NewLine, current.Issues);
@@ -243,13 +258,17 @@ public sealed partial class MainWindow : Window
     private void ShowReview(Deployment deployment)
     {
         review = deployment;
+        bool uninstall = review.Mode == DeploymentMode.Uninstall;
+        OperationHeading.Text = uninstall ? "Uninstallation" : "Installation";
+        AutomationProperties.SetName(Files, uninstall ? "Removal preview" : "Copy preview");
         Status.Text = review.State switch
         {
+            _ when uninstall => review.HasActions ? "Review the files to remove." : "All archive files are already absent.",
             InstallState.Matching => "All archive files match the installed files.",
             InstallState.New => "All archive files are new.",
             _ => "Partial overlap with the installation. Review the files below."
         };
-        if (review.ArchiveMatches.Count > 0)
+        if (!uninstall && review.ArchiveMatches.Count > 0)
         {
             ArchiveMessage.Text = string.Join(Environment.NewLine, review.ArchiveMatches.Select(match => match.SameFiles
                 ? $"Same files as {match.Name}."
@@ -266,14 +285,16 @@ public sealed partial class MainWindow : Window
             CleanupNotice.Title = $"Found {string.Join(" and ", counts)}";
             CleanupNotice.Message = review.RequiresCleanup
                 ? "Blocking paths are selected with the installation action that replaces them."
-                : "Select the extra files and folders to remove during installation.";
+                : "Select the extra files and folders to remove.";
             CleanupNotice.IsOpen = true;
         }
-        bool matching = review.State == InstallState.Matching;
-        InstallButton.Visibility = matching ? Visibility.Collapsed : Visibility.Visible;
-        SkipMatchingButton.Visibility = matching ? Visibility.Visible : Visibility.Collapsed;
-        SkipButton.Visibility = !matching && batch != null ? Visibility.Visible : Visibility.Collapsed;
-        SkipConsecutiveButton.Visibility = matching && batch != null && batch.Index + 1 < batch.Archives.Count
+        InstallButton.Visibility = review.HasActions ? Visibility.Visible : Visibility.Collapsed;
+        SkipMatchingButton.Visibility = !review.HasActions ? Visibility.Visible : Visibility.Collapsed;
+        SkipButton.Visibility = review.HasActions && batch != null ? Visibility.Visible : Visibility.Collapsed;
+        SkipConsecutiveButton.Content = uninstall ? "Skip consecutive absent archives" : "Skip consecutive matches";
+        ToolTipService.SetToolTip(SkipConsecutiveButton, uninstall
+            ? "Stop at the next archive with files or extras to remove." : "Stop at the next archive that differs from the installation.");
+        SkipConsecutiveButton.Visibility = !review.HasActions && batch != null && batch.Index + 1 < batch.Archives.Count
             ? Visibility.Visible : Visibility.Collapsed;
         CancelButton.Content = batch == null ? "Cancel" : "Finish review";
         installRows = review.Changes.Where(c => !c.OptionalExtra)
@@ -333,8 +354,9 @@ public sealed partial class MainWindow : Window
     {
         ToggleInstall.Content = HasUnselectedInstallRows ? "Select all" : "Deselect all";
         ToggleCleanup.Content = extraRows.All(r => r.Selected) ? "Deselect all" : "Select all";
+        string action = review?.Mode == DeploymentMode.Uninstall ? "Uninstall" : "Install";
         InstallButton.Content = installRows.Any(r => r.Selected && r.Change.RequiredRemoval) ? "Install and replace conflicts" :
-            batch != null && batch.Index + 1 < batch.Archives.Count ? "Install & next" : "Install";
+            batch != null && batch.Index + 1 < batch.Archives.Count ? $"{action} & next" : action;
         InstallButton.IsEnabled = extraRows.Any(r => r.Selected) || installRows.Any(r => r.Selected);
     }
     private void Cancel(object sender, RoutedEventArgs e)
@@ -372,21 +394,22 @@ public sealed partial class MainWindow : Window
             var selectedExtras = extraRows.Where(row => row.Selected).Select(row => row.Change.Path).ToArray();
             bool replaceConflicts = installRows.Any(row => row.Selected && row.Change.RequiredRemoval);
             var name = Path.GetFileName(batch == null ? ArchivePath.Text : batch.Archives[batch.Index].Path);
-            Status.Text = $"Installing {name}…";
+            bool uninstall = deployment.Mode == DeploymentMode.Uninstall;
+            Status.Text = $"{(uninstall ? "Uninstalling" : "Installing")} {name}…";
             installing = true;
             try
             {
                 await Task.Run(() => deployment.Apply(selectedInstall, selectedExtras, replaceConflicts));
-                if (batch != null) batch.Installed++;
+                if (batch != null) batch.Applied++;
             }
             catch (Exception error) when (batch != null)
             {
-                batch.Issues.Add($"{name} — Installation failed. {error.Message}");
+                batch.Issues.Add($"{name} — {(uninstall ? "Uninstallation" : "Installation")} failed. {error.Message}");
                 batch.FailedReviews++;
             }
             finally { installing = false; }
             if (closeRequested) return;
-            if (batch == null) ClearReview($"Installed {name}.");
+            if (batch == null) ClearReview($"{(uninstall ? "Uninstalled" : "Installed")} {name}.");
             else
             {
                 batch.Index++;

@@ -288,6 +288,8 @@ public sealed class ArchiveTests
         File.Delete(Path.Combine(w.Game, Workspace.Server));
         w.Review(output).Apply();
         Assert.Equal(w.Payload()[Workspace.Server], File.ReadAllBytes(Path.Combine(w.Game, Workspace.Server)));
+        Deployment.Preview(w.Game, output, DeploymentMode.Uninstall).Apply();
+        Assert.All(w.Payload().Keys, path => Assert.False(File.Exists(Path.Combine(w.Game, path))));
     }
 
     [Fact]

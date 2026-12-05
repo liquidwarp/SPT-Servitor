@@ -21,6 +21,11 @@ function Named($root, [string]$name) {
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, $name)
     $root.FindFirst($scope, $condition)
 }
+function Named-Button($root, [string]$name) {
+    $byName = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, $name)
+    $byType = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+    $root.FindFirst($scope, (New-Object Windows.Automation.AndCondition $byName, $byType))
+}
 function RowCheckBox([string]$path) {
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty, $path)
     Wait-For $path { $window.FindFirst($scope, $condition) }
@@ -52,7 +57,7 @@ function Find-PreviewRow([string]$name) {
     } finally { $scroll.SetScrollPercent(-1, 0) }
 }
 function Invoke-Control($root, [string]$name) {
-    $control = Wait-For $name { $item = Named $root $name; if ($item -and $item.Current.IsEnabled) { $item } }
+    $control = Wait-For $name { $item = Named-Button $root $name; if ($item -and $item.Current.IsEnabled) { $item } }
     $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 function Import-Archive {
@@ -147,6 +152,22 @@ function Test-Batch {
         throw "Missing archive failure details: $issues"
     }
     if ([IO.File]::ReadAllBytes($installed)[0] -ne 2) { throw 'The second install did not finish.' }
+
+    $tab = Wait-For 'uninstall tab' { Named $window 'Uninstall mode' }
+    $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Select-Archives (@('Batch A.zip', 'Batch B.zip', 'Removal.zip') | ForEach-Object { Join-Path $downloads $_ })
+    $null = Wait-For 'modified file in removal preview' { Named $window ('Remove modified file ' + [char]0x2192 + ' batch.ini') }
+    if ((Named $window 'Install mode').Current.IsEnabled) { throw 'Mode can change during a batch.' }
+    Invoke-Control $window 'Uninstall & next'
+    $null = Wait-For 'overlapping archive is now absent' { Named $window 'All archive files are already absent.' }
+    Invoke-Control $window 'Skip consecutive absent archives'
+    $null = Wait-For 'next archive stays in uninstall mode' { Named $window ('Remove ' + [char]0x2192 + ' BepInEx/plugins/Removal/mod.ini') }
+    $extra = RowToggle 'BepInEx/plugins/Removal/old.ini'
+    if ($extra.Current.ToggleState -ne 'Off') { throw 'Uninstall selected cleanup by default.' }
+    $extra.Toggle()
+    Invoke-Control $window 'Uninstall'
+    $null = Wait-For 'uninstall batch summary' { Named $window ("3 of 3 archives imported" + $separator + "2 uninstalled" + $separator + "1 skipped") }
+    if ([IO.File]::Exists($installed) -or [IO.Directory]::Exists((Join-Path $Game 'BepInEx/plugins/Removal'))) { throw 'Uninstall left selected content.' }
 }
 $launch = @{ FilePath = $App; WorkingDirectory = $PSScriptRoot; PassThru = $true; WindowStyle = 'Hidden' }
 if (!$FromGameFolder) { $launch.ArgumentList = '"{0}"' -f $Game }
@@ -252,7 +273,7 @@ try {
     $blocker = RowToggle 'BepInEx/plugins/Fixture/Client.dll/previous.txt'
     $blocker.Toggle()
     $null = Wait-For 'replacement skipped with its blocker' { Named $window ('Skip ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
-    $install = Wait-For 'install without replacements' { Named $window 'Install' }
+    $install = Wait-For 'install without replacements' { Named-Button $window 'Install' }
     if ($install.Current.IsEnabled) { throw 'Install is enabled with only matching files selected.' }
     $blocker.Toggle()
     Invoke-Control $window 'Install and replace conflicts'

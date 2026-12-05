@@ -43,6 +43,10 @@ public sealed class DesktopTests
             File.WriteAllText(Path.Combine(w.Downloads, "Damaged.zip"), "invalid");
             File.Move(w.Zip(new Dictionary<string, byte[]> { ["occupied/file"] = [1] }), Path.Combine(w.Downloads, "Blocked.zip"));
             w.Write("occupied", "keep");
+            const string removal = "BepInEx/plugins/Removal/mod.ini";
+            File.Move(w.Zip(new Dictionary<string, byte[]> { [removal] = "remove"u8.ToArray() }), Path.Combine(w.Downloads, "Removal.zip"));
+            w.Write(removal, "remove");
+            w.Write("BepInEx/plugins/Removal/old.ini", "old");
         }
         var executable = Environment.GetEnvironmentVariable("SERVITOR_APP")!;
         if (fromGame)

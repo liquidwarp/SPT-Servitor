@@ -6,9 +6,9 @@ namespace Servitor;
 public sealed partial class PreviewRow(Change change) : INotifyPropertyChanged
 {
     public Change Change { get; } = change;
-    public bool CanSelect => Change.State != FileState.Matching;
+    public bool CanSelect => Change.CanSelect;
     public string InstallPath => Change.BlockingInstallPath ?? Change.Path;
-    public string Label => Selected || Change.OptionalExtra ? Change.PreviewText(Selected) :
+    public string Label => Selected || !CanSelect || Change.OptionalExtra ? Change.PreviewText(Selected) :
         $"{(Change.RequiredRemoval ? "Keep blocking path" : "Skip")} → {Change.Path}";
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -22,5 +22,5 @@ public sealed partial class PreviewRow(Change change) : INotifyPropertyChanged
             PropertyChanged?.Invoke(this, new(nameof(Selected)));
             PropertyChanged?.Invoke(this, new(nameof(Label)));
         }
-    } = change.State != FileState.Matching && !change.OptionalExtra;
+    } = change.CanSelect && !change.OptionalExtra;
 }
