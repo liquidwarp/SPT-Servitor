@@ -127,7 +127,7 @@ public sealed partial class MainWindow : Window
         picker.FileTypeFilter.Add(".zip");
         picker.FileTypeFilter.Add(".7z");
         var files = await picker.PickMultipleFilesAsync();
-        if (files != null) await ImportArchives(files.Select(file => file.Path).ToArray());
+        if (files != null) await ImportArchives(SortedPaths(files.Select(file => file.Path)).ToArray());
     });
 
     private async void DropArchives(string[] dropped)
@@ -137,7 +137,7 @@ public sealed partial class MainWindow : Window
         {
             var paths = new List<string>();
             var issues = new List<string>();
-            foreach (var path in dropped)
+            foreach (var path in SortedPaths(dropped))
             {
                 var extension = Path.GetExtension(path);
                 if ((extension.Equals(".zip", StringComparison.OrdinalIgnoreCase) ||
@@ -148,6 +148,10 @@ public sealed partial class MainWindow : Window
             await ImportArchives(paths, issues);
         });
     }
+
+    private static IOrderedEnumerable<string> SortedPaths(IEnumerable<string> paths) =>
+        paths.OrderBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+             .ThenBy(path => path, StringComparer.OrdinalIgnoreCase);
 
     private async void Import(object sender, RoutedEventArgs e) =>
         await Run(() => ImportArchives([ArchivePath.Text.Trim().Trim('"')]));

@@ -68,10 +68,12 @@ public sealed class ArchiveTests
         using var locked = File.Open(previous, FileMode.Open, FileAccess.Read, FileShare.None);
         var update = w.Zip(new Dictionary<string, byte[]> { [Workspace.Client.ToUpperInvariant()] = [3], ["new"] = [2] });
         Assert.Equal(new ArchiveMatch("previous.zip", 0, 1, false), Assert.Single(library.Preview(update).ArchiveMatches));
-        var matches = library.Preview(update).ArchiveMatches;
+        var renamed = Path.Combine(w.Downloads, Path.GetFileNameWithoutExtension(update) + "-1.zip");
+        File.Copy(update, renamed);
+        var matches = library.Preview(renamed).ArchiveMatches;
         Assert.Equal([new ArchiveMatch(Path.GetFileName(update), 2, 0, true), new ArchiveMatch("previous.zip", 0, 1, false)], matches);
 
-        var storedCopy = Path.Combine(folder, Path.GetFileNameWithoutExtension(update) + "-1.zip");
+        var storedCopy = Path.Combine(folder, Path.GetFileName(renamed));
         Assert.DoesNotContain(library.Preview(storedCopy).ArchiveMatches, m => m.Name == Path.GetFileName(storedCopy));
         var unrelated = w.Zip(new Dictionary<string, byte[]> { ["different/file"] = [3] });
         Assert.Empty(library.Preview(unrelated).ArchiveMatches);
@@ -157,31 +159,64 @@ public sealed class ArchiveTests
         Assert.Equal(first, File.ReadAllBytes(original));
         Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
         w.Review(original);
+        w.Review(source);
         Assert.Single(Directory.GetFiles(folder));
 
+        using (var zip = System.IO.Compression.ZipFile.Open(source, System.IO.Compression.ZipArchiveMode.Update))
+            zip.Comment = "Same installable files in a different package.";
+        var library = new ArchiveLibrary(w.Game);
         using (File.Open(original, FileMode.Open, FileAccess.Read, FileShare.None))
-            w.Review(source);
-        File.Copy(w.Zip(w.Payload(true)), source, overwrite: true);
-        w.Review(source);
+            library.Import(source);
+        Assert.Single(Directory.GetFiles(folder));
         Assert.Equal(first, File.ReadAllBytes(original));
-        Assert.Equal(first, File.ReadAllBytes(Path.Combine(folder, "example.mod-1.zip")));
+
+        using (var zip = System.IO.Compression.ZipFile.Open(source, System.IO.Compression.ZipArchiveMode.Update))
+            zip.CreateEntry("Mods/Empty/");
+        library.Import(source);
+        var numbered = Path.Combine(folder, "example.mod-1.zip");
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(numbered));
+        using (File.Open(numbered, FileMode.Open, FileAccess.Read, FileShare.None))
+            library.Import(source);
+        Assert.Equal(2, Directory.GetFiles(folder).Length);
+
+        File.Copy(w.Zip(w.Payload(true)), source, overwrite: true);
+        library.Import(source);
         Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(Path.Combine(folder, "example.mod-2.zip")));
         Assert.Equal(3, Directory.GetFiles(folder).Length);
     }
 
     [Fact]
-    public async Task ConcurrentImportsOfOneFilenameKeepEveryCopy()
+    public void ImportRefreshesTheManifestWhenAStoredArchiveChanges()
+    {
+        using var w = new Workspace();
+        var source = w.Zip(new Dictionary<string, byte[]> { ["a.ini"] = [1] });
+        var library = new ArchiveLibrary(w.Game);
+        library.Import(source);
+        var folder = Path.Combine(w.Game, "Servitor/archives");
+        var stored = Path.Combine(folder, Path.GetFileName(source));
+        var changed = w.Zip(new Dictionary<string, byte[]> { ["a.ini"] = [2] });
+        File.Copy(changed, stored, overwrite: true);
+        File.SetLastWriteTimeUtc(stored, DateTime.UtcNow.AddDays(-1));
+
+        var match = Assert.Single(library.Preview(source).ArchiveMatches);
+        Assert.Equal(new ArchiveMatch(Path.GetFileName(source), 0, 1, false), match);
+        var numbered = Path.Combine(folder, Path.GetFileNameWithoutExtension(source) + "-1.zip");
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(numbered));
+        Assert.Equal(File.ReadAllBytes(changed), File.ReadAllBytes(stored));
+    }
+
+    [Fact]
+    public async Task ConcurrentImportsOfOneFileShareOneStoredCopy()
     {
         using var w = new Workspace();
         var library = new ArchiveLibrary(w.Game);
         var source = w.Zip(w.Payload());
         var reviews = await Task.WhenAll(Enumerable.Range(0, 4)
             .Select(_ => Task.Run(() => library.Import(source))));
-        Assert.Equal([0, 1, 2, 3], reviews.Select(imported => imported.Preview().ArchiveMatches.Count).Order());
-        var stored = Directory.GetFiles(Path.Combine(w.Game, "Servitor/archives"));
-        Assert.Equal(4, stored.Length);
-        var bytes = File.ReadAllBytes(source);
-        Assert.All(stored, path => Assert.Equal(bytes, File.ReadAllBytes(path)));
+        Assert.All(reviews, imported => Assert.Empty(imported.Preview().ArchiveMatches));
+        var stored = Assert.Single(Directory.GetFiles(Path.Combine(w.Game, "Servitor/archives")));
+        Assert.Equal(Path.GetFileName(source), Path.GetFileName(stored));
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(stored));
     }
 
     [Fact]
@@ -249,7 +284,7 @@ public sealed class ArchiveTests
         Assert.Equal(w.Payload()[Workspace.Client], File.ReadAllBytes(Path.Combine(w.Game, Workspace.Client)));
         var repeated = w.Review(output);
         Assert.Equal(InstallState.Matching, repeated.State);
-        Assert.True(Assert.Single(repeated.ArchiveMatches).SameFiles);
+        Assert.Empty(repeated.ArchiveMatches);
         File.Delete(Path.Combine(w.Game, Workspace.Server));
         w.Review(output).Apply();
         Assert.Equal(w.Payload()[Workspace.Server], File.ReadAllBytes(Path.Combine(w.Game, Workspace.Server)));

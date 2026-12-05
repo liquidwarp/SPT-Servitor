@@ -14,10 +14,12 @@ public readonly record struct FileFingerprint(long Size, uint Crc32)
     }
 }
 
-internal sealed record Release(string Archive, IReadOnlyDictionary<string, FileFingerprint> Files, IReadOnlySet<string> Folders)
+internal sealed record Release(string Archive, IReadOnlyDictionary<string, FileFingerprint> ArchiveFiles,
+    IReadOnlySet<string> ArchiveFolders, IReadOnlyDictionary<string, FileFingerprint> Files, IReadOnlySet<string> Folders)
 {
-    internal bool SamePayload(Release other) => Folders.SetEquals(other.Folders) && Files.Count == other.Files.Count && Files.All(file =>
-        other.Files.TryGetValue(file.Key, out var entry) && file.Value == entry);
+    internal bool SamePayload(Release other) => ArchiveFolders.SetEquals(other.ArchiveFolders) &&
+        ArchiveFiles.Count == other.ArchiveFiles.Count && ArchiveFiles.All(file =>
+            other.ArchiveFiles.TryGetValue(file.Key, out var entry) && file.Value == entry);
 }
 
 internal static class ModArchive
@@ -60,7 +62,19 @@ internal static class ModArchive
         foreach (var folder in folders)
             if (files.ContainsKey(folder))
                 throw new InvalidDataException($"Invalid archive directory: {folder}");
-        return new(path, files, folders);
+        var licenses = files.Keys.Where(GamePaths.IsLicenseFile).ToArray();
+        if (licenses.Length == 0) return new(path, files, folders, files, folders);
+
+        var installFiles = new Dictionary<string, FileFingerprint>(files, GamePaths.Comparer);
+        foreach (var license in licenses) installFiles.Remove(license);
+        if (installFiles.Count == 0) throw new InvalidDataException("Archive contains no installable files.");
+
+        // Drop folders used only by licenses, preserving other files and explicit empty folders.
+        var installFolders = new HashSet<string>(folders, GamePaths.Comparer);
+        installFolders.ExceptWith(licenses.SelectMany(GamePaths.Parents));
+        foreach (var key in installFiles.Keys.Concat(installFolders.ToArray()))
+            installFolders.UnionWith(GamePaths.Parents(key));
+        return new(path, files, folders, installFiles, installFolders);
     }
 
     private static string EntryPath(string? name, bool directory)

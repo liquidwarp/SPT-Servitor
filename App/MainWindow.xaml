@@ -44,11 +44,17 @@
             <InfoBar x:Name="CleanupNotice" IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite"/>
         </StackPanel>
         <ListView x:Name="Files" Grid.Row="4" Visibility="Collapsed" Header="Copy preview" AutomationProperties.Name="Copy preview" SelectionMode="None">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                    <Setter Property="MinHeight" Value="30"/>
+                </Style>
+            </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="local:PreviewRow">
                     <Grid>
                         <TextBlock Text="{x:Bind Label}" Visibility="{x:Bind TextVisibility}"/>
                         <CheckBox Content="{x:Bind Label, Mode=OneWay}" Visibility="{x:Bind CheckBoxVisibility}"
+                                  MinHeight="30" Padding="8,0,0,0" VerticalContentAlignment="Center"
                                   AutomationProperties.AutomationId="{x:Bind Change.Path}" IsChecked="{x:Bind Selected, Mode=TwoWay}"/>
                     </Grid>
                 </DataTemplate>

@@ -23,7 +23,12 @@ public sealed class ImportedArchive
 
 public sealed class ArchiveLibrary
 {
-    private readonly Dictionary<string, IReadOnlyDictionary<string, FileFingerprint>> manifests = new(GamePaths.Comparer);
+    private sealed record StoredManifest(Release Release, long Length, DateTime LastWriteTimeUtc)
+    {
+        public StoredManifest(Release release, FileInfo file) : this(release, file.Length, file.LastWriteTimeUtc) { }
+    }
+
+    private readonly Dictionary<string, StoredManifest> manifests = new(GamePaths.Comparer);
     public string Game { get; }
     public IReadOnlyList<string> UnreadableArchives { get; }
 
@@ -34,20 +39,9 @@ public sealed class ArchiveLibrary
         var unreadable = new List<string>();
         if (Directory.Exists(folder))
         {
-            foreach (var path in Directory.EnumerateFiles(folder))
+            foreach (var file in new DirectoryInfo(folder).EnumerateFiles())
             {
-                var name = Path.GetFileName(path);
-                try
-                {
-                    GamePaths.CheckLinks(path);
-                    using var source = File.OpenRead(path);
-                    manifests[name] = ModArchive.Inspect(source).Files;
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
-                    InvalidDataException or SharpCompressException or NotSupportedException)
-                {
-                    unreadable.Add(name);
-                }
+                if (ReadStoredManifest(file) == null) unreadable.Add(file.Name);
             }
         }
         UnreadableArchives = unreadable;
@@ -63,50 +57,91 @@ public sealed class ArchiveLibrary
         using var source = File.OpenRead(archive);
         var release = ModArchive.Inspect(source);
         Deployment.ValidateLayout(release);
-        var name = StoreArchive(game, source);
-        return new(game, release, Record(name, release));
+        var (name, stored) = StoreArchive(game, source, release);
+        return new(game, release, Record(name, stored));
     }
 
-    private static string StoreArchive(string game, FileStream source)
+    private (string, StoredManifest) StoreArchive(string game, FileStream source, Release release)
     {
         var folder = Directory.CreateDirectory(GamePaths.Target(game, Deployment.ArchivesFolder));
         var name = Path.GetFileName(source.Name);
-        if (GamePaths.Comparer.Equals(Path.GetDirectoryName(source.Name), folder.FullName)) return name;
+        if (GamePaths.Comparer.Equals(Path.GetDirectoryName(source.Name), folder.FullName))
+            return (name, new StoredManifest(release, new FileInfo(source.Name)));
 
         var stem = Path.GetFileNameWithoutExtension(name);
         var extension = Path.GetExtension(name);
-        var temporary = Path.Combine(folder.FullName, $"{Guid.NewGuid():N}.tmp");
+        string? temporary = null;
         try
         {
-            source.Position = 0;
-            using (var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                source.CopyTo(copy);
-
             for (int n = 1; ; n++)
             {
                 var destination = GamePaths.Target(game, $"{Deployment.ArchivesFolder}/{name}");
-                try { File.Move(temporary, destination); return name; }
-                catch (IOException) when (File.Exists(destination) || Directory.Exists(destination))
+                var file = new FileInfo(destination);
+                if (!file.Exists && !Directory.Exists(destination))
                 {
-                    var ending = $"-{n}{extension}";
-                    int length = Math.Min(stem.Length, 255 - ending.Length);
-                    if (length < 0) throw new PathTooLongException(name);
-                    if (length > 0 && length < stem.Length && char.IsHighSurrogate(stem[length - 1])) length--;
-                    name = stem[..length] + ending;
+                    if (temporary == null)
+                    {
+                        var path = Path.Combine(folder.FullName, $"{Guid.NewGuid():N}.tmp");
+                        using var copy = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                        temporary = path;
+                        source.Position = 0;
+                        source.CopyTo(copy);
+                    }
+                    var copied = new StoredManifest(release, new FileInfo(temporary));
+                    try { File.Move(temporary, destination); return (name, copied); }
+                    catch (IOException) when (File.Exists(destination) || Directory.Exists(destination))
+                    {
+                        // Another import claimed this name. Compare its completed copy below.
+                        file.Refresh();
+                    }
                 }
+                if (file.Exists && ReadStoredManifest(file) is { } stored && release.SamePayload(stored.Release))
+                    return (name, stored);
+
+                var ending = $"-{n}{extension}";
+                int length = Math.Min(stem.Length, 255 - ending.Length);
+                if (length < 0) throw new PathTooLongException(name);
+                if (length > 0 && length < stem.Length && char.IsHighSurrogate(stem[length - 1])) length--;
+                name = stem[..length] + ending;
             }
         }
-        finally { File.Delete(temporary); }
+        finally { if (temporary != null) File.Delete(temporary); }
     }
 
-    private IReadOnlyList<ArchiveMatch> Record(string name, Release incoming)
+    private StoredManifest? ReadStoredManifest(FileInfo file)
+    {
+        try
+        {
+            GamePaths.CheckLinks(file.FullName);
+            lock (manifests)
+                if (manifests.TryGetValue(file.Name, out var cached) &&
+                    cached.Length == file.Length && cached.LastWriteTimeUtc == file.LastWriteTimeUtc)
+                    return cached;
+
+            using var source = file.OpenRead();
+            file.Refresh();
+            var stored = new StoredManifest(ModArchive.Inspect(source), file);
+            lock (manifests) manifests[file.Name] = stored;
+            return stored;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            InvalidDataException or SharpCompressException or NotSupportedException)
+        {
+            lock (manifests) manifests.Remove(file.Name);
+            return null;
+        }
+    }
+
+    private IReadOnlyList<ArchiveMatch> Record(string name, StoredManifest stored)
     {
         lock (manifests)
         {
             var matches = new List<ArchiveMatch>();
-            foreach (var (storedName, files) in manifests)
+            var incoming = stored.Release;
+            foreach (var (storedName, manifest) in manifests)
             {
                 if (GamePaths.Comparer.Equals(name, storedName)) continue;
+                var files = manifest.Release.Files;
                 int unchanged = 0, changed = 0;
                 foreach (var (path, entry) in incoming.Files)
                 {
@@ -117,7 +152,7 @@ public sealed class ArchiveLibrary
                 if (unchanged + changed > 0)
                     matches.Add(new(storedName, unchanged, changed, unchanged == files.Count && unchanged == incoming.Files.Count));
             }
-            manifests[name] = incoming.Files;
+            manifests[name] = stored;
             return matches.OrderByDescending(m => m.SameFiles).ThenByDescending(m => m.Unchanged + m.Changed)
                 .ThenBy(m => m.Name, GamePaths.Comparer).ToArray();
         }

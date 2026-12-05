@@ -55,9 +55,9 @@ public sealed class Deployment
 
     internal static void ValidateLayout(Release release)
     {
-        if (release.Files.ContainsKey("Servitor") || release.Files.ContainsKey(StagingFolder) || release.Folders.Contains(StagingFolder))
+        if (release.ArchiveFiles.ContainsKey("Servitor") || release.ArchiveFiles.ContainsKey(StagingFolder) || release.ArchiveFolders.Contains(StagingFolder))
             throw new IOException($"The archive conflicts with Servitor's staging folder: {StagingFolder}");
-        if (release.Files.ContainsKey(ArchivesFolder) || release.Folders.Contains(ArchivesFolder))
+        if (release.ArchiveFiles.ContainsKey(ArchivesFolder) || release.ArchiveFolders.Contains(ArchivesFolder))
             throw new IOException($"The archive conflicts with Servitor's archive folder: {ArchivesFolder}");
     }
 
@@ -106,9 +106,10 @@ public sealed class Deployment
         }
         return new(game, release, changes, matches);
 
-        void CollectExtras(string directory, bool required, bool wholeFolder = true)
+        bool CollectExtras(string directory, bool required, bool wholeFolder = true)
         {
             GamePaths.CheckLinks(directory);
+            bool containsLicense = false;
             foreach (var path in Directory.EnumerateFileSystemEntries(directory))
             {
                 var relative = Path.GetRelativePath(game, path).Replace('\\', '/');
@@ -121,13 +122,17 @@ public sealed class Deployment
                 {
                     // A directory occupying an archive file is handled with its required removals above.
                     if (release.Files.ContainsKey(relative)) continue;
-                    CollectExtras(path, required, wholeFolder: include);
-                    if (include && !release.Folders.Contains(relative) && !release.Archive.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    bool keepForLicense = CollectExtras(path, required, wholeFolder: include);
+                    containsLicense |= keepForLicense;
+                    if (include && !keepForLicense && !release.Folders.Contains(relative) && !release.Archive.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                         changes.Add(new(relative, FileState.ExtraDirectory, null) { RequiredRemoval = required });
                 }
+                else if (!required && GamePaths.IsLicenseFile(relative))
+                    containsLicense = true;
                 else if (include && !release.Files.ContainsKey(relative) && !release.Folders.Contains(relative) && !GamePaths.Comparer.Equals(path, release.Archive))
                     AddExtraFile(relative, path, required);
             }
+            return containsLicense;
         }
 
         void AddExtraFile(string relative, string path, bool required)

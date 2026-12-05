@@ -87,7 +87,7 @@ public static class PickerInput {
 
 function Test-Batch {
     $downloads = Split-Path -Parent $Source
-    $paths = @('Batch A.zip', 'Batch B.zip', 'Batch C.zip', 'Damaged.zip') | ForEach-Object { Join-Path $downloads $_ }
+    $paths = @('Batch C.zip', 'Damaged.zip', 'Batch B.zip', 'Batch A.zip') | ForEach-Object { Join-Path $downloads $_ }
     Select-Archives $paths
     $separator = ' ' + [char]0xb7 + ' '
     $null = Wait-For 'first batch review' { Named $window ("Archive 1 of 3" + $separator + 'Batch A.zip') }

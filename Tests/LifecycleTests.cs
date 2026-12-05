@@ -43,6 +43,41 @@ public sealed class LifecycleTests
     }
 
     [Fact]
+    public void InstallSkipsLicenseDocumentsAndCleanupKeepsExistingCopies()
+    {
+        using var w = new Workspace();
+        const string mod = "BepInEx/plugins/Fixture/";
+        string[] licenses = ["LICENSE", "docs/LICENSE.md", mod + "LICENSE.txt", mod + "docs/LiCeNcE.TxT",
+            mod + "COPYING.LESSER", mod + "LICENSE-MIT"];
+        var payload = licenses.ToDictionary(path => path, _ => new byte[] { 1 });
+        payload[mod + "License.dll"] = [2];
+        payload[mod + "LICENSE/data.json"] = [3];
+        var existing = w.Write(mod + "docs/LiCeNcE.TxT", "local license");
+        var old = w.Write(mod + "docs/old.ini", "old settings");
+        var archive = w.Zip(payload);
+        var review = w.Review(archive);
+        Assert.DoesNotContain(review.Changes, c => licenses.Contains(c.Path) || c.Path == "docs" || c.Path == mod + "docs");
+        Assert.Contains(review.Changes, c => c.Path == mod + "docs/old.ini" && c.Extra);
+        review.Apply(cleanup: true);
+        Assert.Equal("local license", File.ReadAllText(existing));
+        Assert.False(File.Exists(old));
+        Assert.All(licenses.Where(path => path != mod + "docs/LiCeNcE.TxT"), path =>
+            Assert.False(File.Exists(Path.Combine(w.Game, path))));
+        Assert.Equal(new byte[] { 2 }, File.ReadAllBytes(Path.Combine(w.Game, mod + "License.dll")));
+        Assert.Equal(new byte[] { 3 }, File.ReadAllBytes(Path.Combine(w.Game, mod + "LICENSE/data.json")));
+        Assert.Equal(InstallState.Matching, w.Review(archive).State);
+    }
+
+    [Fact]
+    public void ArchiveContainingOnlyLicensesHasNoInstallableFiles()
+    {
+        using var w = new Workspace();
+        var archive = w.Zip(new Dictionary<string, byte[]> { ["LICENSE.md"] = [1] });
+        Assert.Equal("Archive contains no installable files.",
+            Assert.Throws<InvalidDataException>(() => w.Review(archive)).Message);
+    }
+
+    [Fact]
     public void NewMatchingAndSameSizeEditNeedOnlyTheIncomingArchive()
     {
         using var w = new Workspace();

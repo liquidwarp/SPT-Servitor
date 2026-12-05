@@ -12,6 +12,12 @@ public static class GamePaths
     internal static bool Under(string path, string root) =>
         path.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase);
 
+    internal static bool IsLicenseFile(string path) => LicenseName.IsMatch(Path.GetFileName(path));
+
+    private static readonly Regex LicenseName = new(
+        @"^(?:LICEN[CS]ES?|COPYING)(?:[-_][a-z0-9-]+(?:\.\d+)*|\.LESSER)?(?:\.(?:txt|md|rst|html?))?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     internal static IEnumerable<string> Parents(string path)
     {
         for (int slash = path.LastIndexOf('/'); slash > 0; slash = path.LastIndexOf('/', slash - 1))
