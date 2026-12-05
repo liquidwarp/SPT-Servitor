@@ -59,11 +59,14 @@
             <ScrollViewer x:Name="WorkspaceViewport" SizeChanged="SizeWorkspace">
                 <Grid RowDefinitions="Auto,Auto" RowSpacing="10" x:Name="WorkspaceLayout">
                     <StackPanel x:Name="WorkspaceHeader" Spacing="10" SizeChanged="SizeWorkspace">
-                        <SelectorBar x:Name="ModeSelector" HorizontalAlignment="Left" AutomationProperties.Name="Archive operation">
-                            <SelectorBarItem x:Name="ArchivesMode" Text="Archives" AutomationProperties.Name="Archives mode"/>
-                            <SelectorBarItem x:Name="InstallMode" Text="Install" AutomationProperties.Name="Install mode"/>
-                            <SelectorBarItem x:Name="UninstallMode" Text="Uninstall" AutomationProperties.Name="Uninstall mode"/>
-                        </SelectorBar>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <SelectorBar x:Name="ModeSelector" HorizontalAlignment="Left" AutomationProperties.Name="Archive operation">
+                                <SelectorBarItem x:Name="ArchivesMode" Text="Archives" AutomationProperties.Name="Archives mode"/>
+                                <SelectorBarItem x:Name="InstallMode" Text="Install" AutomationProperties.Name="Install mode"/>
+                                <SelectorBarItem x:Name="UninstallMode" Text="Uninstall" AutomationProperties.Name="Uninstall mode"/>
+                            </SelectorBar>
+                            <TextBlock x:Name="VersionLabel" Grid.Column="1" Style="{StaticResource ConsoleLabel}" VerticalAlignment="Center"/>
+                        </Grid>
 
                         <Grid Style="{StaticResource ConsolePanel}" Padding="12,8" RowSpacing="6" ColumnSpacing="8"
                               RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="Auto,*,Auto">

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Reflection;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -42,6 +43,8 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        var version = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+        VersionLabel.Text = "v" + version.Split('+')[0];
         AppWindow.TitleBar.PreferredTheme = TitleBarTheme.Dark;
         ModeSelector.SelectedItem = ArchivesMode;
         ModeSelector.SelectionChanged += ChangeMode;
