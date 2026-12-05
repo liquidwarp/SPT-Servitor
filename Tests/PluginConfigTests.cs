@@ -32,6 +32,14 @@ public sealed class PluginConfigTests
         var report = library.Audit();
         Assert.Empty(report.MissingFiles);
         Assert.Equal([Workspace.Config], report.ExtraFiles);
+        using (File.Open(otherDll, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var locked = library.Audit();
+            Assert.Empty(locked.ExtraFiles);
+            Assert.Contains("BepInEx/plugins/Renamed.dll", Assert.Single(locked.Issues));
+        }
+        Assert.Empty(library.Audit().Issues);
+        Assert.Equal([Workspace.Config], library.Audit().ExtraFiles);
         File.Delete(otherDll);
         Assert.Equal([Workspace.Config, "BepInEx/config/shared.cfg"], new ArchiveLibrary(w.Game).Audit().ExtraFiles);
     }

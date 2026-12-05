@@ -21,6 +21,7 @@ public sealed record AuditReport(int ArchivesChecked, IReadOnlyList<string> Miss
     IReadOnlyList<string> ExtraFiles, IReadOnlyList<string> UnreadableArchives)
 {
     public IReadOnlyList<StoredArchive> Archives { get; init; } = [];
+    public IReadOnlyList<string> Issues { get; init; } = [];
 }
 
 public sealed class ImportedArchive
@@ -98,7 +99,14 @@ public sealed class ArchiveLibrary
         Action<FileInfo, StoredManifest, ArchiveStatus>? onCompared = null)
     {
         var archives = new List<StoredArchive>();
-        foreach (var file in StoredFiles())
+        FileInfo[] files;
+        lock (manifests)
+        {
+            files = StoredFiles().ToArray();
+            foreach (var removed in manifests.Keys.Except(files.Select(f => f.Name), GamePaths.Comparer).ToArray())
+                manifests.Remove(removed);
+        }
+        foreach (var file in files)
         {
             if (ReadStoredManifest(file) is not { } manifest)
             {
@@ -156,39 +164,52 @@ public sealed class ArchiveLibrary
             }
         });
         var extra = new List<string>();
+        var issues = new SortedSet<string>(GamePaths.Comparer);
         foreach (var folder in modFolders)
         {
-            var path = GamePaths.Target(Game, folder);
-            if (Directory.Exists(path)) ScanFolder(path);
-            else if (File.Exists(path) && !installed.ContainsKey(folder)) extra.Add(folder);
+            VisitAuditFiles(folder, recursive: true,
+                path => { if (!installed.ContainsKey(path) && !GamePaths.IsLicenseFile(path)) extra.Add(path); },
+                path => issues.Add($"Could not scan {path}."));
         }
         var unreadable = archives.Where(a => a.Status == ArchiveStatus.UnreadableArchive).Select(a => a.Name).ToList();
         if (uninstalled.Count > 0)
-            extra.AddRange(FindUninstalledConfigs(uninstalled, installed, unreadable));
+            extra.AddRange(FindUninstalledConfigs(uninstalled, installed, unreadable, issues));
         extra.Sort(GamePaths.Comparer);
-        return new(archives.Count - unreadable.Count, missing.ToArray(), extra, unreadable) { Archives = archives };
+        return new(archives.Count - unreadable.Count, missing.ToArray(), extra, unreadable) { Archives = archives, Issues = issues.ToArray() };
+    }
 
-        void ScanFolder(string directory)
+    private void VisitAuditFiles(string relative, bool recursive, Action<string> visitFile, Action<string> skipped)
+    {
+        try
         {
-            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+            var path = GamePaths.Target(Game, relative);
+            if (!File.GetAttributes(path).HasFlag(FileAttributes.Directory))
             {
-                var relative = Path.GetRelativePath(Game, entry.FullName).Replace('\\', '/');
-                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                    throw new IOException($"Linked paths are unsupported: {relative}");
-                if (entry is DirectoryInfo) ScanFolder(entry.FullName);
-                else if (!installed.ContainsKey(relative) && !GamePaths.IsLicenseFile(relative)) extra.Add(relative);
+                visitFile(relative);
+                return;
+            }
+            foreach (var entry in new DirectoryInfo(path).EnumerateFileSystemInfos())
+            {
+                var child = relative + "/" + entry.Name;
+                if (entry is DirectoryInfo && !recursive) continue;
+                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) skipped(child);
+                else if (entry is DirectoryInfo) VisitAuditFiles(child, recursive, visitFile, skipped);
+                else visitFile(child);
             }
         }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { skipped(relative); }
     }
 
     private IEnumerable<string> FindUninstalledConfigs(List<(string Path, StoredManifest Manifest)> uninstalled,
-        Dictionary<string, InstalledFile> installed, List<string> unreadable)
+        Dictionary<string, InstalledFile> installed, List<string> unreadable, SortedSet<string> issues)
     {
-        var folder = GamePaths.Target(Game, "BepInEx/config");
-        if (!Directory.Exists(folder)) return [];
-        var configs = Directory.EnumerateFiles(folder, "*.cfg")
-            .Select(path => "BepInEx/config/" + Path.GetFileName(path))
-            .Where(path => !installed.ContainsKey(path)).ToHashSet(GamePaths.Comparer);
+        var configs = new HashSet<string>(GamePaths.Comparer);
+        VisitAuditFiles("BepInEx/config", recursive: false, path =>
+        {
+            if (path.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase) && !installed.ContainsKey(path)) configs.Add(path);
+        }, path => issues.Add($"Could not scan {path}."));
         if (configs.Count == 0) return [];
 
         var candidates = new HashSet<string>(GamePaths.Comparer);
@@ -202,8 +223,21 @@ public sealed class ArchiveLibrary
             }
         }
         candidates.IntersectWith(configs);
-        InstalledPlugin.ExcludeInstalledConfigs(Game, candidates);
-        return candidates;
+        if (candidates.Count == 0) return [];
+        bool ownershipComplete = true;
+        VisitAuditFiles("BepInEx/plugins", recursive: true, path =>
+        {
+            if (!InstalledPlugin.IsPluginDll(path) || candidates.Count == 0) return;
+            foreach (var plugin in InstalledPlugin.Read(Game, path, UnknownOwner))
+                candidates.Remove(plugin.ConfigPath);
+        }, UnknownOwner);
+        return ownershipComplete ? candidates : [];
+
+        void UnknownOwner(string path)
+        {
+            ownershipComplete = false;
+            issues.Add($"Could not verify config ownership at {path}.");
+        }
     }
 
     public Deployment Preview(string archive, DeploymentMode mode = DeploymentMode.Install) => Import(archive).Preview(mode);

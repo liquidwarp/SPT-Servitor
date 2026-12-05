@@ -1,4 +1,4 @@
-param([string]$App, [string]$Game, [string]$Source, [switch]$FromGameFolder, [switch]$CloseDuringInstall)
+param([string]$App, [string]$Game, [string]$Source, [switch]$FromGameFolder, [switch]$CloseDuringInstall, [switch]$IncompleteRollback)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $scope = [Windows.Automation.TreeScope]::Descendants
@@ -242,6 +242,17 @@ function Test-Batch {
     Invoke-Control $window 'Uninstall'
     $null = Wait-For 'uninstall batch summary' { Named $window ("3 of 3 archives imported" + $separator + "2 uninstalled" + $separator + "1 skipped") }
     if ([IO.File]::Exists($installed) -or [IO.Directory]::Exists((Join-Path $Game 'BepInEx/plugins/Removal'))) { throw 'Uninstall left selected content.' }
+
+    (Named $window 'Install mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Select-Archives @(Join-Path $downloads 'Transition.zip')
+    $asset = 'BepInEx/plugins/Transition/asset'
+    (RowToggle "$asset/first").Toggle()
+    if ((RowToggle $asset).Current.ToggleState -ne 'On') { throw 'The other selected child still needs its blocker.' }
+    (RowToggle "$asset/second").Toggle()
+    $null = Wait-For 'last child releases its blocker' { (RowToggle $asset).Current.ToggleState -eq 'Off' }
+    Invoke-Control $window 'Install'
+    $null = Wait-For 'sibling installed' { Test-Path -LiteralPath (Join-Path $Game 'selected.ini') }
+    if ([IO.File]::ReadAllText((Join-Path $Game $asset)) -ne 'original') { throw 'Unchecking both children removed the blocker.' }
 }
 $launch = @{ FilePath = $App; WorkingDirectory = $PSScriptRoot; PassThru = $true; WindowStyle = 'Hidden' }
 if (!$FromGameFolder) { $launch.ArgumentList = '"{0}"' -f $Game }
@@ -262,6 +273,20 @@ try {
     $tabs = $selector.FindAll($scope, $any) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -like '* mode' }
     if (($tabs -join ', ') -ne 'Archives mode, Install mode, Uninstall mode') {
         throw "Unexpected tabs or order: $tabs"
+    }
+    if ($IncompleteRollback) {
+        (Named $window 'Uninstall mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Select-Archives @($Source, (Join-Path (Split-Path -Parent $Source) 'Next.zip'))
+        Invoke-Control $window 'Uninstall & next'
+        $staging = Join-Path $Game 'Servitor/staging'
+        $run = Wait-For 'active uninstall transaction' { [IO.Directory]::GetDirectories($staging) | Select-Object -First 1 }
+        if (!$process.CloseMainWindow()) { throw 'Could not request close during uninstall.' }
+        $null = Wait-For 'backup location and stopped batch' {
+            $messages = $window.FindAll($scope, $any) | ForEach-Object { $_.Current.Name }
+            ($messages -like '*1 left for later*') -and ($messages -like "*Rollback incomplete*") -and
+                ($messages | Where-Object { $_ -and $_.Contains($run) })
+        }
+        return
     }
     if (!$CloseDuringInstall) {
         if ($FromGameFolder) { Import-Archive }

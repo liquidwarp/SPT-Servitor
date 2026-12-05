@@ -253,6 +253,52 @@ public sealed class LifecycleTests
         Assert.False(Directory.Exists(Path.Combine(w.Game, "BepInEx/config")));
     }
 
+    [Fact]
+    public void UninstallReviewsPackagedEmptyModFoldersAndRechecksTheirContents()
+    {
+        using var w = new Workspace();
+        const string empty = "BepInEx/plugins/Fixture/templates/empty";
+        const string stock = "BepInEx/plugins/spt/empty";
+        const string outside = "Tools/empty";
+        var archive = w.Zip(new Dictionary<string, byte[]> {
+            [Workspace.Client] = [1], [empty + "/"] = [], [stock + "/"] = [], [outside + "/"] = []
+        });
+        var imported = new ArchiveLibrary(w.Game).Import(archive);
+        imported.Preview().Apply();
+        var uninstall = imported.Preview(DeploymentMode.Uninstall);
+        Assert.Equal(empty, Assert.Single(uninstall.Changes, c => c.State == FileState.RemoveEmptyDirectory).Path);
+        var userFile = w.Write(empty + "/local", "keep");
+        Assert.Throws<IOException>(() => uninstall.Apply());
+        Assert.True(File.Exists(userFile));
+        File.Delete(userFile);
+        uninstall.Apply([Workspace.Client], []);
+        uninstall = imported.Preview(DeploymentMode.Uninstall);
+        Assert.True(uninstall.HasActions);
+        uninstall.Apply([empty], []);
+        Assert.False(Directory.Exists(Path.Combine(w.Game, "BepInEx/plugins/Fixture")));
+        Assert.True(Directory.Exists(Path.Combine(w.Game, stock)));
+        Assert.True(Directory.Exists(Path.Combine(w.Game, outside)));
+        Assert.False(imported.Preview(DeploymentMode.Uninstall).HasActions);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RemovalRechecksContentsWhenSizeAndTimestampMatch(bool blocker)
+    {
+        using var w = new Workspace();
+        const string original = "BepInEx/plugins/Fixture/asset";
+        string target = blocker ? original + "/nested" : Workspace.Client;
+        var path = w.Write(original, "first");
+        var timestamp = File.GetLastWriteTimeUtc(path);
+        var review = w.Review(w.Zip(new Dictionary<string, byte[]> { [target] = [1] }));
+        File.WriteAllText(path, "later");
+        File.SetLastWriteTimeUtc(path, timestamp);
+        Assert.Throws<IOException>(() => review.Apply(cleanup: true));
+        Assert.Equal("later", File.ReadAllText(path));
+        Assert.False(File.Exists(Path.Combine(w.Game, target)));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -265,7 +311,9 @@ public sealed class LifecycleTests
         var target = fileToDirectory ? nested : path;
         var archive = w.Zip(new Dictionary<string, byte[]> { [target] = [7], ["other.ini"] = [3] });
         var review = w.Review(archive);
-        review.Apply(["other.ini"], []);
+        // A caller passing implicit preview directories must not select the blocker by accident.
+        var implicitFolders = review.Changes.Where(c => c.State == FileState.NewDirectory).Select(c => c.Path);
+        review.Apply(implicitFolders.Append("other.ini"), [], replaceConflicts: true);
         Assert.Equal("keep", File.ReadAllText(existing));
         Assert.Equal(new byte[] { 3 }, File.ReadAllBytes(Path.Combine(w.Game, "other.ini")));
         Assert.Throws<IOException>(() => review.Apply([target], []));

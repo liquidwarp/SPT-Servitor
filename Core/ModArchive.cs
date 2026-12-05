@@ -17,6 +17,10 @@ public readonly record struct FileFingerprint(long Size, uint Crc32)
 internal sealed record Release(string Archive, IReadOnlyDictionary<string, FileFingerprint> ArchiveFiles,
     IReadOnlySet<string> ArchiveFolders, IReadOnlyDictionary<string, FileFingerprint> Files, IReadOnlySet<string> Folders)
 {
+    internal IReadOnlySet<string> EmptyFolders { get; } = Folders
+        .Except(Files.Keys.Concat(Folders).SelectMany(GamePaths.Parents), GamePaths.Comparer)
+        .ToHashSet(GamePaths.Comparer);
+
     internal bool SamePayload(Release other) => ArchiveFolders.SetEquals(other.ArchiveFolders) &&
         ArchiveFiles.Count == other.ArchiveFiles.Count && ArchiveFiles.All(file =>
             other.ArchiveFiles.TryGetValue(file.Key, out var entry) && file.Value == entry);

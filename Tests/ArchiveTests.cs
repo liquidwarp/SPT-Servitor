@@ -153,6 +153,29 @@ public sealed class ArchiveTests
         report = library.Audit();
         Assert.Empty(report.UnreadableArchives);
         Assert.Empty(report.MissingFiles);
+        Assert.DoesNotContain(library.Preview(w.Zip(w.Payload())).ArchiveMatches, match => match.Name == "b.zip");
+    }
+
+    [Fact]
+    public void AuditSkipsLinkedSubtreeAndKeepsOtherFindingsAndStatuses()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        library.Preview(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [1] })).Apply();
+        library.Preview(w.Zip(new Dictionary<string, byte[]> { [Workspace.Server] = [2] })).Apply();
+        w.Write(Workspace.Preset, "extra");
+        const string relative = "BepInEx/plugins/Fixture/linked";
+        var junction = Path.GetFullPath(relative, w.Game);
+        Workspace.Run("cmd", "/d", "/c", "mklink", "/J", junction, w.Downloads);
+        try
+        {
+            var report = library.Audit();
+            Assert.Equal(2, report.Archives.Count);
+            Assert.All(report.Archives, row => Assert.Equal(ArchiveStatus.Installed, row.Status));
+            Assert.Contains(relative, Assert.Single(report.Issues));
+            Assert.Equal([Workspace.Preset], report.ExtraFiles);
+        }
+        finally { Directory.Delete(junction); }
     }
 
     [Fact]

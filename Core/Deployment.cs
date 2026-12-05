@@ -2,7 +2,11 @@ namespace Servitor.Core;
 
 public enum DeploymentMode { Install, Uninstall }
 public enum InstallState { New, Matching, Partial }
-public enum FileState { New, NewDirectory, Matching, Different, ExtraFile, ExtraDirectory, Remove, RemoveModified, Missing }
+public enum FileState { New, NewDirectory, Matching, Different, ExtraFile, ExtraDirectory, Remove, RemoveModified, Missing, NewEmptyDirectory, RemoveEmptyDirectory }
+
+public sealed class IncompleteRollbackException(string staging, Exception operationError, IReadOnlyList<Exception> rollbackErrors)
+    : IOException($"{operationError.Message} Rollback incomplete. Backups preserved in {staging}.",
+        new AggregateException([operationError, .. rollbackErrors]));
 
 public sealed record Change(string Path, FileState State, FileFingerprint? Before)
 {
@@ -10,15 +14,16 @@ public sealed record Change(string Path, FileState State, FileFingerprint? Befor
     public string? BlockingInstallPath { get; init; }
     public bool RequiredRemoval => BlockingInstallPath != null;
     public bool OptionalExtra => Extra && !RequiredRemoval;
-    public bool CanSelect => State is not (FileState.Matching or FileState.Missing);
-    internal (long Size, DateTime Written)? ExtraStamp { get; init; }
+    public bool CanSelect => State is not (FileState.Matching or FileState.Missing or FileState.NewDirectory);
+    internal DateTime? ExtraWriteTimeUtc { get; init; }
     internal InstalledPlugin? ConfigOwner { get; init; }
     public string PreviewText(bool cleanup) => State switch
     {
         FileState.New => $"Copy → {Path}",
         FileState.Different => $"Overwrite → {Path}",
         FileState.Matching => $"Skip → {Path}",
-        FileState.NewDirectory => $"Create folder → {Path}/",
+        FileState.NewDirectory or FileState.NewEmptyDirectory => $"Create folder → {Path}/",
+        FileState.RemoveEmptyDirectory => $"Remove empty folder → {Path}/",
         FileState.Remove => $"Remove → {Path}",
         FileState.RemoveModified => $"Remove modified file → {Path}",
         FileState.Missing => $"Already absent → {Path}",
@@ -53,8 +58,8 @@ public sealed class Deployment
         ArchiveMatches = matches;
         Changes = changes.OrderBy(c => c.Path, GamePaths.Comparer).ThenBy(c => c.State).ToArray();
         HasActions = changes.Any(c => c.CanSelect);
-        State = changes.All(c => c.State is FileState.New or FileState.NewDirectory or FileState.Missing) ? InstallState.New :
-            changes.All(c => c.State is FileState.Matching or FileState.Remove) ? InstallState.Matching : InstallState.Partial;
+        State = changes.All(c => c.State is FileState.New or FileState.NewDirectory or FileState.NewEmptyDirectory or FileState.Missing) ? InstallState.New :
+            changes.All(c => c.State is FileState.Matching or FileState.Remove or FileState.RemoveEmptyDirectory) ? InstallState.Matching : InstallState.Partial;
     }
 
     public static string PrepareGameFolder(string folder)
@@ -113,12 +118,18 @@ public sealed class Deployment
         {
             bool install = !uninstall && (installPaths == null || installPaths.Contains(folder));
             bool modFolder = GamePaths.IsModFolder(folder);
+            bool emptyFolder = release.EmptyFolders.Contains(folder);
+            bool removeEmpty = uninstall && emptyFolder && (installPaths == null || installPaths.Contains(folder)) &&
+                (modFolder || GamePaths.InsideModFolder(folder)) && !GamePaths.InStockPluginFolder(folder);
             bool scanExtras = GamePaths.IsCleanupFolder(folder) && (parents == null || parents.Contains(folder));
-            if (!install && !scanExtras) continue;
+            if (!install && !scanExtras && !removeEmpty) continue;
             var path = GamePaths.Target(game, folder);
             if (GamePaths.Comparer.Equals(path, release.Archive))
                 throw new IOException($"The selected archive occupies its own destination: {folder}");
-            if (install && !Directory.Exists(path)) changes.Add(new(folder, FileState.NewDirectory, null));
+            if (removeEmpty && Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any())
+                changes.Add(new(folder, FileState.RemoveEmptyDirectory, null));
+            if (install && !Directory.Exists(path))
+                changes.Add(new(folder, emptyFolder ? FileState.NewEmptyDirectory : FileState.NewDirectory, null));
             if (install && File.Exists(path))
             {
                 if ((!modFolder && !GamePaths.InsideModFolder(folder)) || GamePaths.InStockPluginFolder(folder))
@@ -179,12 +190,17 @@ public sealed class Deployment
 
         void AddExtraFile(string relative, string path, string? blockingInstallPath, InstalledPlugin? plugin = null)
         {
-            var info = new FileInfo(path);
-            changes.Add(new(relative, FileState.ExtraFile, null)
+            FileFingerprint? before = null;
+            try { before = FileFingerprint.Read(path); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // A locked extra may be kept. Removing it requires a readable review.
+            }
+            changes.Add(new(relative, FileState.ExtraFile, before)
             {
                 BlockingInstallPath = blockingInstallPath,
                 ConfigOwner = plugin,
-                ExtraStamp = (info.Length, info.LastWriteTimeUtc)
+                ExtraWriteTimeUtc = File.GetLastWriteTimeUtc(path)
             });
         }
     }
@@ -202,8 +218,22 @@ public sealed class Deployment
         var paths = selectedInstallPaths.ToHashSet(GamePaths.Comparer);
         if (!paths.IsSubsetOf(Changes.Where(c => !c.Extra).Select(c => c.Path)))
             throw new ArgumentException("Select only archive paths from this review.", nameof(selectedInstallPaths));
-        if (Mode == DeploymentMode.Install) paths.UnionWith(paths.ToArray().SelectMany(GamePaths.Parents));
+        if (Mode == DeploymentMode.Install) ResolveParentFolders(paths);
         ApplySelection(paths, OptionalExtras(selectedExtras), replaceConflicts);
+    }
+
+    private void ResolveParentFolders(HashSet<string> paths)
+    {
+        paths.ExceptWith(Changes.Where(c => c.State == FileState.NewDirectory).Select(c => c.Path));
+        paths.UnionWith(paths.ToArray().SelectMany(GamePaths.Parents));
+    }
+
+    public IReadOnlySet<string> RequiredBlockers(IEnumerable<string> selectedInstallPaths)
+    {
+        var paths = selectedInstallPaths.ToHashSet(GamePaths.Comparer);
+        ResolveParentFolders(paths);
+        return Changes.Where(c => c.BlockingInstallPath != null && paths.Contains(c.BlockingInstallPath))
+            .Select(c => c.Path).ToHashSet(GamePaths.Comparer);
     }
 
     private HashSet<string> OptionalExtras(IEnumerable<string> selectedExtras)
@@ -232,8 +262,10 @@ public sealed class Deployment
             var selected = Changes.Where(c => c.OptionalExtra
                     ? selectedExtras == null || selectedExtras.Contains(c.Path) || GamePaths.Parents(c.Path).Any(selectedExtras.Contains)
                     : installPaths == null || installPaths.Contains(c.BlockingInstallPath ?? c.Path))
-                .Where(c => c.State != FileState.NewDirectory || !Directory.Exists(GamePaths.Target(game, c.Path)));
+                .Where(c => c.State is not (FileState.NewDirectory or FileState.NewEmptyDirectory) || !Directory.Exists(GamePaths.Target(game, c.Path)));
             if (!selected.SequenceEqual(fresh.Changes)) throw new IOException("Installed files changed. Import the archive again to review them.");
+            if (fresh.Changes.FirstOrDefault(c => c.State == FileState.ExtraFile && c.Before == null) is { } unreadable)
+                throw new IOException($"Could not verify {unreadable.Path}. Import the archive again when the file is readable.");
             fresh.ApplyFiles();
         }
         finally { mutex.ReleaseMutex(); }
@@ -251,12 +283,12 @@ public sealed class Deployment
                 Directory.CreateDirectory(folder);
             ModArchive.Stage(release, staging.FullName, writes);
             // Remove children before parents so a directory can become an archive file.
-            var removals = Changes.Where(c => c.Extra || c.State is FileState.Remove or FileState.RemoveModified)
+            var removals = Changes.Where(c => c.Extra || c.State is FileState.Remove or FileState.RemoveModified or FileState.RemoveEmptyDirectory)
                 .OrderByDescending(c => c.Path.Length).ToArray();
             foreach (var change in removals)
             {
                 var path = GamePaths.Target(game, change.Path);
-                if (change.State == FileState.ExtraDirectory)
+                if (change.State is FileState.ExtraDirectory or FileState.RemoveEmptyDirectory)
                 {
                     Directory.Delete(path, recursive: false);
                     undo.Push(() => Directory.CreateDirectory(GamePaths.Target(game, change.Path)));
@@ -276,7 +308,7 @@ public sealed class Deployment
                     undo.Push(() => Directory.CreateDirectory(GamePaths.Target(game, parent)));
                 }
             }
-            foreach (var folder in Changes.Where(c => c.State == FileState.NewDirectory))
+            foreach (var folder in Changes.Where(c => c.State is FileState.NewDirectory or FileState.NewEmptyDirectory))
                 CreateDirectories(GamePaths.Target(game, folder.Path), undo);
             foreach (var change in files)
             {
@@ -303,8 +335,7 @@ public sealed class Deployment
             }
             if (rollbackErrors.Count != 0)
             {
-                throw new IOException($"{installError.Message} Rollback incomplete. Backups preserved in {staging.FullName}.",
-                    new AggregateException([installError, .. rollbackErrors]));
+                throw new IncompleteRollbackException(staging.FullName, installError, rollbackErrors);
             }
             try { DeleteStaging(); }
             catch (Exception cleanupError)
@@ -332,12 +363,9 @@ public sealed class Deployment
             using var originalFile = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             File.Move(path, backup);
             undo.Push(() => File.Move(backup, GamePaths.Target(game, change.Path)));
-            if (change.ExtraStamp is { } stamp)
-            {
-                var original = new FileInfo(backup);
-                if ((original.Length, original.LastWriteTimeUtc) != stamp) throw new IOException($"Changed since review: {change.Path}");
-            }
-            else if (FileFingerprint.Read(backup) != change.Before) throw new IOException($"Changed since review: {change.Path}");
+            if (FileFingerprint.Read(backup) != change.Before ||
+                (change.ExtraWriteTimeUtc is { } reviewedTime && File.GetLastWriteTimeUtc(backup) != reviewedTime))
+                throw new IOException($"Changed since review: {change.Path}");
         }
     }
 

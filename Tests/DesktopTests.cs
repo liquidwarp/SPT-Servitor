@@ -1,10 +1,48 @@
 using Servitor.Core;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Xunit;
 
 namespace Servitor.Tests;
 
 public sealed class DesktopTests
 {
+    [Fact, Trait("Category", "Desktop"), SupportedOSPlatform("windows")]
+    public void IncompleteRollbackStopsBatchAndKeepsBackupsVisibleAfterCloseRequest()
+    {
+        using var w = new Workspace();
+        const string original = "tools/recovery/original-before-interrupted-uninstall.txt";
+        var payload = new Dictionary<string, byte[]> { [original] = [1], ["last"] = [2] };
+        // Keep the transaction active while the desktop test requests close.
+        for (int i = 0; i < 512; i++) payload.Add($"tools/assets/{i:D4}.bin", [3]);
+        foreach (var (path, bytes) in payload) File.WriteAllBytes(w.Write(path, ""), bytes);
+        var first = Path.Combine(w.Downloads, "First.zip");
+        File.Move(w.Zip(payload), first);
+        File.Move(w.Zip(new Dictionary<string, byte[]> { ["next.ini"] = [1] }), Path.Combine(w.Downloads, "Next.zip"));
+        w.Write("next.ini", "keep");
+
+        // The first file can move out, but restoring it into this folder will fail.
+        var folder = new DirectoryInfo(Path.GetDirectoryName(Path.Combine(w.Game, original))!);
+        var originalAcl = folder.GetAccessControl();
+        var acl = folder.GetAccessControl();
+        using var identity = WindowsIdentity.GetCurrent();
+        acl.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles, AccessControlType.Deny));
+        using var locked = File.OpenRead(Path.Combine(w.Game, "last"));
+        folder.SetAccessControl(acl);
+        try
+        {
+            Workspace.Run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                Path.Combine(AppContext.BaseDirectory, "ExerciseDesktop.ps1"),
+                Environment.GetEnvironmentVariable("SERVITOR_APP")!, w.Game, first, "-IncompleteRollback");
+            var staging = Assert.Single(Directory.GetDirectories(Path.Combine(w.Game, "Servitor/staging")));
+            Assert.Equal(payload[original], File.ReadAllBytes(Path.Combine(staging, "backups", original)));
+            Assert.False(File.Exists(Path.Combine(w.Game, original)));
+            Assert.Equal("keep", File.ReadAllText(Path.Combine(w.Game, "next.ini")));
+        }
+        finally { folder.SetAccessControl(originalAcl); }
+    }
+
     [Theory, Trait("Category", "Desktop")]
     [InlineData(false)]
     [InlineData(true)]
@@ -43,6 +81,11 @@ public sealed class DesktopTests
             File.WriteAllText(Path.Combine(w.Downloads, "Damaged.zip"), "invalid");
             File.Move(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [9] }), Path.Combine(w.Downloads, "Partial.zip"));
             File.Move(w.Zip(new Dictionary<string, byte[]> { ["occupied/file"] = [1] }), Path.Combine(w.Downloads, "Blocked.zip"));
+            File.Move(w.Zip(new Dictionary<string, byte[]> {
+                ["BepInEx/plugins/Transition/asset/first"] = [1], ["BepInEx/plugins/Transition/asset/second"] = [2],
+                ["selected.ini"] = [3]
+            }), Path.Combine(w.Downloads, "Transition.zip"));
+            w.Write("BepInEx/plugins/Transition/asset", "original");
             w.Write("occupied", "keep");
             const string removal = "BepInEx/plugins/Removal/mod.ini";
             File.Move(w.Zip(new Dictionary<string, byte[]> { [removal] = "remove"u8.ToArray() }), Path.Combine(w.Downloads, "Removal.zip"));

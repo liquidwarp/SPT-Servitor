@@ -263,6 +263,7 @@ public sealed partial class MainWindow : Window
             IssueText.Text = $"Audit incomplete. Could not read {string.Join(", ", report.UnreadableArchives)}.";
             BatchIssues.Visibility = Visibility.Visible;
         }
+        ShowIssues(report.Issues);
         AuditPane.Visibility = Visibility.Visible;
     }
 
@@ -436,13 +437,13 @@ public sealed partial class MainWindow : Window
         SkipConsecutiveButton.Visibility = !review.HasActions && batch != null && batch.Index + 1 < batch.Archives.Count
             ? Visibility.Visible : Visibility.Collapsed;
         CancelButton.Content = batch == null ? "Cancel" : "Finish review";
-        installRows = review.Changes.Where(c => !c.OptionalExtra)
+        installRows = review.Changes.Where(c => !c.OptionalExtra && c.State != FileState.NewDirectory)
             .OrderBy(c => c.BlockingInstallPath ?? c.Path, StringComparer.OrdinalIgnoreCase)
             .Select(c => new PreviewRow(c)).ToArray();
         extraRows = review.Changes.Where(c => c.OptionalExtra).Select(c => new PreviewRow(c)).ToArray();
         foreach (var row in installRows) row.PropertyChanged += InstallSelectionChanged;
         foreach (var row in extraRows) row.PropertyChanged += ExtraChanged;
-        Files.ItemsSource = installRows.Where(row => row.Change.State != FileState.NewDirectory).ToArray();
+        Files.ItemsSource = installRows;
         Extras.ItemsSource = extraRows;
         CleanupHeading.Visibility = Extras.Visibility = extraRows.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         CleanupHeight.Height = extraRows.Length > 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
@@ -455,11 +456,10 @@ public sealed partial class MainWindow : Window
         if (updatingSelection || e.PropertyName != nameof(PreviewRow.Selected) || sender is not PreviewRow row) return;
         var path = row.InstallPath;
         var prefix = path + "/";
-        var related = installRows.Where(other =>
-            string.Equals(other.InstallPath, path, StringComparison.OrdinalIgnoreCase) ||
-            other.InstallPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-            (row.Selected && path.StartsWith(other.InstallPath + "/", StringComparison.OrdinalIgnoreCase)));
-        SetSelection(related, row.Selected);
+        var targets = installRows.Where(other => !other.Change.Extra &&
+            (string.Equals(other.Change.Path, path, StringComparison.OrdinalIgnoreCase) ||
+             other.Change.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)));
+        SetSelection(targets, row.Selected, updateBlockers: true);
     }
 
     private void ExtraChanged(object? sender, PropertyChangedEventArgs e)
@@ -478,12 +478,21 @@ public sealed partial class MainWindow : Window
     private void ToggleAllInstall(object sender, RoutedEventArgs e) => SetSelection(installRows, HasUnselectedInstallRows);
     private void ToggleAllCleanup(object sender, RoutedEventArgs e) => SetSelection(extraRows, extraRows.Any(r => !r.Selected));
 
-    private void SetSelection(IEnumerable<PreviewRow> rows, bool selected)
+    private IEnumerable<string> SelectedInstallPaths() =>
+        installRows.Where(row => row.Selected && !row.Change.Extra).Select(row => row.Change.Path);
+
+    private void SetSelection(IEnumerable<PreviewRow> rows, bool selected, bool updateBlockers = false)
     {
         updatingSelection = true;
         try
         {
             foreach (var row in rows) row.Selected = selected;
+            if (updateBlockers && review!.RequiresCleanup)
+            {
+                var blockers = review.RequiredBlockers(SelectedInstallPaths());
+                foreach (var row in installRows.Where(row => row.Change.RequiredRemoval))
+                    row.Selected = blockers.Contains(row.Change.Path);
+            }
         }
         finally { updatingSelection = false; }
         UpdateSelectionButtons();
@@ -529,7 +538,7 @@ public sealed partial class MainWindow : Window
 
         async Task InstallCurrent()
         {
-            var selectedInstall = installRows.Where(row => row.Selected && !row.Change.Extra).Select(row => row.Change.Path).ToArray();
+            var selectedInstall = SelectedInstallPaths().ToArray();
             var selectedExtras = extraRows.Where(row => row.Selected).Select(row => row.Change.Path).ToArray();
             bool replaceConflicts = installRows.Any(row => row.Selected && row.Change.RequiredRemoval);
             var name = Path.GetFileName(batch == null ? ArchivePath.Text : batch.Archives[batch.Index].Path);
@@ -541,6 +550,19 @@ public sealed partial class MainWindow : Window
             {
                 await Task.Run(() => deployment.Apply(selectedInstall, selectedExtras, replaceConflicts));
                 if (batch != null) batch.Applied++;
+            }
+            catch (IncompleteRollbackException error)
+            {
+                closeRequested = false;
+                if (batch == null) ClearReview("Rollback incomplete.");
+                else
+                {
+                    batch.FailedReviews++;
+                    batch.Index++;
+                    FinishBatch();
+                }
+                ShowIssues([$"{name} — {error.Message}"]);
+                return;
             }
             catch (Exception error) when (batch != null)
             {

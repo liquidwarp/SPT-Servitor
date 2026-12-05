@@ -27,22 +27,16 @@ internal sealed record InstalledPlugin(string Dll, string Id, string Name, strin
         finally { staging.Delete(true); }
     }
 
-    internal static void ExcludeInstalledConfigs(string game, HashSet<string> configs)
+    internal static IReadOnlyList<InstalledPlugin> Read(string game, string dll, Action<string>? unreadable = null)
     {
-        if (configs.Count == 0) return;
-        var folder = GamePaths.Target(game, "BepInEx/plugins");
-        if (!Directory.Exists(folder)) return;
-        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
-        foreach (var file in Directory.EnumerateFiles(folder, "*.dll", options))
+        var path = GamePaths.Target(game, dll);
+        try { return ReadFile(path, dll); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            var dll = Path.GetRelativePath(game, file).Replace('\\', '/');
-            foreach (var plugin in Read(game, dll)) configs.Remove(plugin.ConfigPath);
-            if (configs.Count == 0) break;
+            unreadable?.Invoke(dll);
+            return [];
         }
     }
-
-    internal static IReadOnlyList<InstalledPlugin> Read(string game, string dll) =>
-        ReadFile(GamePaths.Target(game, dll), dll);
 
     private static IReadOnlyList<InstalledPlugin> ReadFile(string path, string dll)
     {
@@ -83,9 +77,9 @@ internal sealed record InstalledPlugin(string Dll, string Id, string Name, strin
                 plugins.Add(new(dll, id, name, version));
             }
         }
-        catch (Exception e) when (e is BadImageFormatException or IOException or UnauthorizedAccessException)
+        catch (BadImageFormatException)
         {
-            // Optional metadata discovery also encounters native, damaged and locked DLLs.
+            // A native or invalid image cannot load as a managed BepInEx plugin.
         }
         return plugins;
     }
