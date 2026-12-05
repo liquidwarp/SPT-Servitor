@@ -1,5 +1,6 @@
-using Microsoft.UI.Xaml;
 using System.ComponentModel;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
 using Microsoft.Windows.Storage.Pickers;
 using Servitor.Core;
 
@@ -39,7 +40,12 @@ public sealed partial class MainWindow : Window
             UpdateButtons();
         };
         UpdateButtons();
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(880, 1920));
+        var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+        var workArea = display.WorkArea;
+        int width = Math.Min(1760, workArea.Width), height = Math.Min(1920, workArea.Height);
+        AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(
+            workArea.X + (workArea.Width - width) / 2, workArea.Y + (workArea.Height - height) / 2,
+            width, height), display);
         if (GamePaths.IsGameFolder(folder)) _ = Run(() => OpenGame(folder));
     }
 
@@ -297,27 +303,46 @@ public sealed partial class MainWindow : Window
         await ReviewNext();
     });
 
-    private async void Install(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void Install(object sender, RoutedEventArgs e)
     {
-        if (review == null) return;
-        var selectedExtras = extraRows.Where(row => row.Selected).Select(row => row.Change.Path).ToArray();
-        var name = Path.GetFileName(batch == null ? ArchivePath.Text : batch.Archives[batch.Index].Path);
-        Status.Text = $"Installing {name}…";
-        try { await Task.Run(() => review.Apply(selectedExtras, replaceConflicts: review.RequiresCleanup)); }
-        catch (Exception error) when (batch != null)
+        var deployment = review;
+        if (busy || deployment == null) return;
+        bool closeRequested = false;
+        AppWindow.Closing += DeferClose;
+        try { await Run(InstallCurrent); }
+        finally { AppWindow.Closing -= DeferClose; }
+        if (closeRequested) Close();
+
+        void DeferClose(AppWindow window, AppWindowClosingEventArgs args)
         {
-            batch.Issues.Add($"{name} — Installation failed. {error.Message}");
-            batch.FailedReviews++;
-            batch.Index++;
-            await ReviewNext();
-            return;
+            args.Cancel = true;
+            closeRequested = true;
         }
-        if (batch == null) ClearReview($"Installed {name}.");
-        else
+
+        async Task InstallCurrent()
         {
-            batch.Installed++;
-            batch.Index++;
-            await ReviewNext();
+            var selectedExtras = extraRows.Where(row => row.Selected).Select(row => row.Change.Path).ToArray();
+            var name = Path.GetFileName(batch == null ? ArchivePath.Text : batch.Archives[batch.Index].Path);
+            Status.Text = $"Installing {name}…";
+            try { await Task.Run(() => deployment.Apply(selectedExtras, replaceConflicts: deployment.RequiresCleanup)); }
+            catch (Exception error)
+            {
+                closeRequested = false;
+                if (batch == null) throw;
+                batch.Issues.Add($"{name} — Installation failed. {error.Message}");
+                batch.FailedReviews++;
+                batch.Index++;
+                await ReviewNext();
+                return;
+            }
+            if (closeRequested) return;
+            if (batch == null) ClearReview($"Installed {name}.");
+            else
+            {
+                batch.Installed++;
+                batch.Index++;
+                await ReviewNext();
+            }
         }
-    });
+    }
 }

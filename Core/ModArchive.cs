@@ -53,13 +53,7 @@ internal static class ModArchive
         }
         if (files.Count == 0) throw new InvalidDataException("Archive contains no installable files.");
         foreach (var key in files.Keys.Concat(folders.ToArray()))
-        {
-            for (int slash = key.LastIndexOf('/'); slash >= 0; slash = key.LastIndexOf('/', slash - 1))
-            {
-                var parent = key[..slash];
-                folders.Add(parent);
-            }
-        }
+            folders.UnionWith(GamePaths.Parents(key));
         foreach (var folder in folders)
             if (files.ContainsKey(folder))
                 throw new InvalidDataException($"Invalid archive directory: {folder}");

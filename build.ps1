@@ -21,11 +21,10 @@ try {
     if ($LASTEXITCODE) { throw 'Servitor publish failed.' }
     $appExe = Join-Path $appOutput 'Servitor.exe'
     if ($Test) {
-        $env:SERVITOR_APP = $appExe
         dotnet test Tests/Servitor.Tests.csproj -c $Configuration --no-build --filter 'Category!=Desktop'
         if ($LASTEXITCODE) { throw 'Core suite failed.' }
         Write-Host 'WinUI desktop suite'
-        dotnet test Tests/Servitor.Tests.csproj -c $Configuration --no-build --filter 'Category=Desktop'
+        dotnet test Tests/Servitor.Tests.csproj -c $Configuration --no-build --filter 'Category=Desktop' --environment "SERVITOR_APP=$appExe"
         if ($LASTEXITCODE) { throw 'WinUI desktop suite failed.' }
     }
     if ($Install) {
@@ -38,6 +37,5 @@ try {
         Write-Host "Installed $destination"
     }
 } finally {
-    Remove-Item Env:SERVITOR_APP -ErrorAction SilentlyContinue
     Pop-Location
 }

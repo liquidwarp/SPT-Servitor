@@ -29,14 +29,15 @@ public sealed class Deployment
     private readonly string game;
     private readonly Release release;
     public IReadOnlyList<Change> Changes { get; }
-    public IReadOnlyList<ArchiveMatch> ArchiveMatches { get; private set; } = [];
+    public IReadOnlyList<ArchiveMatch> ArchiveMatches { get; }
     public InstallState State { get; }
     public bool RequiresCleanup => Changes.Any(c => c.RequiredRemoval);
 
-    private Deployment(string game, Release release, List<Change> changes)
+    private Deployment(string game, Release release, List<Change> changes, IReadOnlyList<ArchiveMatch> matches)
     {
         this.game = game;
         this.release = release;
+        ArchiveMatches = matches;
         Changes = changes.OrderBy(c => c.Path, GamePaths.Comparer).ThenBy(c => c.State).ToArray();
         State = changes.All(c => c.State is FileState.New or FileState.NewDirectory) ? InstallState.New :
             changes.All(c => c.State == FileState.Matching) ? InstallState.Matching : InstallState.Partial;
@@ -52,13 +53,6 @@ public sealed class Deployment
 
     public static Deployment Preview(string game, string archive) => new ArchiveLibrary(game).Preview(archive);
 
-    internal static Deployment Review(string game, Release release, IReadOnlyList<ArchiveMatch> matches)
-    {
-        var review = Compare(GamePaths.GameRoot(game), release);
-        review.ArchiveMatches = matches;
-        return review;
-    }
-
     internal static void ValidateLayout(Release release)
     {
         if (release.Files.ContainsKey("Servitor") || release.Files.ContainsKey(StagingFolder) || release.Folders.Contains(StagingFolder))
@@ -67,8 +61,10 @@ public sealed class Deployment
             throw new IOException($"The archive conflicts with Servitor's archive folder: {ArchivesFolder}");
     }
 
-    private static Deployment Compare(string game, Release release, HashSet<string>? selectedExtras = null)
+    internal static Deployment Compare(string game, Release release, IReadOnlyList<ArchiveMatch> matches,
+        HashSet<string>? selectedExtras = null)
     {
+        game = GamePaths.GameRoot(game);
         var changes = new List<Change>();
         var parents = selectedExtras?.SelectMany(GamePaths.Parents).ToHashSet(GamePaths.Comparer);
         foreach (var (relative, entry) in release.Files)
@@ -108,7 +104,7 @@ public sealed class Deployment
                 !GamePaths.InStockPluginFolder(folder) && Directory.Exists(path))
                 CollectExtras(path, required: false, wholeFolder: selectedExtras == null);
         }
-        return new(game, release, changes);
+        return new(game, release, changes, matches);
 
         void CollectExtras(string directory, bool required, bool wholeFolder = true)
         {
@@ -170,7 +166,7 @@ public sealed class Deployment
         if (!acquired) throw new IOException("Another installation is in progress.");
         try
         {
-            var fresh = Compare(GamePaths.GameRoot(game), release, selectedExtras);
+            var fresh = Compare(game, release, ArchiveMatches, selectedExtras);
             var selected = Changes.Where(c => !c.Extra || c.RequiredRemoval || selectedExtras == null ||
                     selectedExtras.Contains(c.Path) || GamePaths.Parents(c.Path).Any(selectedExtras.Contains))
                 .Where(c => c.State != FileState.NewDirectory || !Directory.Exists(GamePaths.Target(game, c.Path)));
@@ -221,11 +217,16 @@ public sealed class Deployment
         }
         catch (Exception installError)
         {
-            try { while (undo.TryPop(out var restore)) restore(); }
-            catch (Exception error)
+            var rollbackErrors = new List<Exception>();
+            while (undo.TryPop(out var restore))
+            {
+                try { restore(); }
+                catch (Exception error) { rollbackErrors.Add(error); }
+            }
+            if (rollbackErrors.Count != 0)
             {
                 throw new IOException($"{installError.Message} Rollback incomplete. Backups preserved in {staging.FullName}.",
-                    new AggregateException(installError, error));
+                    new AggregateException([installError, .. rollbackErrors]));
             }
             try { DeleteStaging(); }
             catch (Exception cleanupError)

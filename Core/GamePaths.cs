@@ -4,6 +4,7 @@ namespace Servitor.Core;
 
 public static class GamePaths
 {
+    private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
     internal static readonly StringComparer Comparer = StringComparer.OrdinalIgnoreCase;
     internal static readonly string[] ModRoots =
         ["BepInEx/plugins", "BepInEx/patchers", "BepInEx/config", "BepInEx/scripts", "SPT_Runtime/user/mods"];
@@ -35,9 +36,9 @@ public static class GamePaths
         var normalized = name.Replace('\\', '/');
         foreach (var part in normalized.Split('/'))
         {
-            if (part.Length == 0 || part.EndsWith('.') || part.EndsWith(' ') ||
-                part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-                Regex.IsMatch(part, @"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(\.|$)", RegexOptions.IgnoreCase))
+            if (part.Length is 0 or > 255 || part.EndsWith('.') || part.EndsWith(' ') ||
+                part.IndexOfAny(InvalidNameChars) >= 0 ||
+                Regex.IsMatch(part, @"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 throw new InvalidDataException($"Invalid Windows path: {name}");
         }
         return normalized;

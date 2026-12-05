@@ -1,4 +1,4 @@
-param([string]$App, [string]$Game, [string]$Source, [switch]$FromGameFolder)
+param([string]$App, [string]$Game, [string]$Source, [switch]$FromGameFolder, [switch]$CloseDuringInstall)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $scope = [Windows.Automation.TreeScope]::Descendants
@@ -46,7 +46,7 @@ function Invoke-Control($root, [string]$name) {
     $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 function Import-Archive {
-    $field = Wait-For 'archive path' { Named $window 'Archive path' }
+    $field = Wait-For 'archive path' { $item = Named $window 'Archive path'; if ($item -and $item.Current.IsEnabled) { $item } }
     $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Source)
     Invoke-Control $window 'Import archive'
 }
@@ -60,11 +60,10 @@ function Select-Archives([string[]]$paths) {
             if ($candidate.FindFirst($scope, $byId) -and (Named $candidate 'Open')) { return $candidate }
         }
     }
-    Add-Type @'
+    if (-not ('PickerInput' -as [type])) { Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class PickerInput {
-    [DllImport("user32")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32")] private static extern IntPtr GetDlgItem(IntPtr parent, int id);
     [DllImport("user32", CharSet=CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wparam, string text);
@@ -81,6 +80,7 @@ public static class PickerInput {
     }
 }
 '@
+    }
     $names = ($paths | ForEach-Object { '"' + $_ + '"' }) -join ' '
     [PickerInput]::SetFileNames([IntPtr]::new($dialog.Current.NativeWindowHandle), $names)
 }
@@ -102,6 +102,24 @@ function Test-Batch {
     if ($window.FindFirst($scope, $issue).Current.Name -notlike 'Damaged.zip*') { throw 'The summary did not identify the failed archive.' }
     if ([IO.File]::ReadAllBytes((Join-Path $Game 'batch.ini'))[0] -ne 1) { throw 'Skipping changed the installed file.' }
 
+    $installed = Join-Path $Game 'batch.ini'
+    [IO.File]::WriteAllText($installed, 'local edit')
+    Select-Archives (@('Batch A.zip', 'Batch B.zip', 'Blocked.zip') | ForEach-Object { Join-Path $downloads $_ })
+    $null = Wait-For 'second batch preview' { Named $window ("Archive 1 of 3" + $separator + 'Batch A.zip') }
+    $null = Wait-For 'completed comparison' { Named $window ('Overwrite ' + [char]0x2192 + ' batch.ini') }
+    [IO.File]::WriteAllText($installed, 'edited again after review')
+    Invoke-Control $window 'Install & next'
+    $null = Wait-For 'batch continues after an installation failure' { Named $window ("Archive 2 of 3" + $separator + 'Batch B.zip') }
+    if ([IO.File]::ReadAllText($installed) -ne 'edited again after review') { throw 'The failed install overwrote the local edit.' }
+    Invoke-Control $window 'Install & next'
+    $null = Wait-For 'batch accounts for both failures' {
+        Named $window ("3 of 3 archives imported" + $separator + "1 installed" + $separator + "0 skipped" + $separator + "2 failed during review or installation")
+    }
+    $issues = $window.FindFirst($scope, $issue).Current.Name
+    if ($issues -notmatch 'Batch A\.zip .*Installation failed' -or $issues -notmatch 'Blocked\.zip .*Review failed') {
+        throw "Missing archive failure details: $issues"
+    }
+    if ([IO.File]::ReadAllBytes($installed)[0] -ne 2) { throw 'The second install did not finish.' }
 }
 $launch = @{ FilePath = $App; WorkingDirectory = $PSScriptRoot; PassThru = $true; WindowStyle = 'Hidden' }
 if (!$FromGameFolder) { $launch.ArgumentList = '"{0}"' -f $Game }
@@ -112,9 +130,15 @@ try {
         if ($process.MainWindowHandle -ne 0) { [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle) }
     }
     foreach ($directory in 'Servitor/archives', 'Servitor/staging') {
-        if (!(Test-Path -LiteralPath (Join-Path $Game $directory) -PathType Container)) {
-            throw "Startup did not create $directory."
-        }
+        $null = Wait-For $directory { Test-Path -LiteralPath (Join-Path $Game $directory) -PathType Container }
+    }
+    if ($CloseDuringInstall) {
+        Import-Archive
+        Invoke-Control $window 'Install'
+        $staging = Join-Path $Game 'Servitor/staging'
+        $null = Wait-For 'active staging directory' { [IO.Directory]::GetDirectories($staging).Length -gt 0 }
+        if (!$process.CloseMainWindow() -or !$process.WaitForExit(30000)) { throw 'Servitor did not close after installation.' }
+        return
     }
     if (!$FromGameFolder) { Test-Batch }
     Import-Archive

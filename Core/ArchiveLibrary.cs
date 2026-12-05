@@ -18,7 +18,7 @@ public sealed class ImportedArchive
     }
 
     public string Path => release.Archive;
-    public Deployment Preview() => Deployment.Review(game, release, matches);
+    public Deployment Preview() => Deployment.Compare(game, release, matches);
 }
 
 public sealed class ArchiveLibrary
@@ -111,7 +111,7 @@ public sealed class ArchiveLibrary
                 foreach (var (path, entry) in incoming.Files)
                 {
                     if (!files.TryGetValue(path, out var previous)) continue;
-                    if (entry.Crc32 == previous.Crc32) unchanged++;
+                    if (entry == previous) unchanged++;
                     else changed++;
                 }
                 if (unchanged + changed > 0)

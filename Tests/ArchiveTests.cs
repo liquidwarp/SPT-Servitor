@@ -82,6 +82,69 @@ public sealed class ArchiveTests
     }
 
     [Fact]
+    public void SharedChecksumWithDifferentSizeCountsAsChanged()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        var first = w.Zip(new Dictionary<string, byte[]> { ["mod.ini"] = [1] });
+        // This four-byte prefix has CRC zero, so appending 01 produces the CRC of 01 alone.
+        var second = w.Zip(new Dictionary<string, byte[]> { ["mod.ini"] = Convert.FromHexString("9D0AD96D01") });
+        library.Import(first);
+        Assert.Equal(new ArchiveMatch(Path.GetFileName(first), 0, 1, false),
+            Assert.Single(library.Preview(second).ArchiveMatches));
+    }
+
+    [Fact]
+    public void ExplicitEmptyDirectoriesAreInstalledAndRechecked()
+    {
+        using var w = new Workspace();
+        var source = w.Zip(w.Payload());
+        using (var zip = System.IO.Compression.ZipFile.Open(source, System.IO.Compression.ZipArchiveMode.Update))
+            zip.CreateEntry("Mods/Empty/");
+        var review = w.Review(source);
+        Directory.CreateDirectory(Path.Combine(w.Game, "Mods"));
+        review.Apply();
+        Assert.True(Directory.Exists(Path.Combine(w.Game, "Mods/Empty")));
+        Assert.Equal(InstallState.Matching, w.Review(source).State);
+    }
+
+    [Fact]
+    public void InvalidEntriesAreRejectedBeforeStorage()
+    {
+        using var w = new Workspace();
+        foreach (var entries in new Dictionary<string, byte[]>[] {
+            new() { ["Tools"] = [1], ["tools/file"] = [2] },
+            new() { ["OnlyFolder/"] = [] },
+            new() { [new string('x', 256)] = [1] }
+        })
+            Assert.Throws<InvalidDataException>(() => w.Review(w.Zip(entries)));
+        Assert.False(Directory.Exists(Path.Combine(w.Game, "Servitor")));
+    }
+
+    [Fact]
+    public void DamagedPayloadWithIntactManifestFailsBeforeCleanup()
+    {
+        using var w = new Workspace();
+        byte[] payload = "fixture for interrupted download"u8.ToArray();
+        var source = Path.Combine(w.Downloads, "damaged.zip");
+        using (var zip = System.IO.Compression.ZipFile.Open(source, System.IO.Compression.ZipArchiveMode.Create))
+        using (var entry = zip.CreateEntry(Workspace.Client, System.IO.Compression.CompressionLevel.NoCompression).Open())
+            entry.Write(payload);
+        var extra = w.Write("BepInEx/plugins/Fixture/preset.ini", "local");
+        var review = w.Review(source);
+        var bytes = File.ReadAllBytes(source);
+        int offset = bytes.AsSpan().IndexOf(payload);
+        Assert.True(offset >= 0);
+        bytes[offset] ^= 1;
+        File.WriteAllBytes(source, bytes);
+
+        Assert.Throws<InvalidDataException>(() => review.Apply(cleanup: true));
+        Assert.Equal("local", File.ReadAllText(extra));
+        Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+        Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(w.Game, "Servitor/staging")));
+    }
+
+    [Fact]
     public void ImportKeepsTheOriginalNameAndNumbersCollisions()
     {
         using var w = new Workspace();
@@ -104,6 +167,21 @@ public sealed class ArchiveTests
         Assert.Equal(first, File.ReadAllBytes(Path.Combine(folder, "example.mod-1.zip")));
         Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(Path.Combine(folder, "example.mod-2.zip")));
         Assert.Equal(3, Directory.GetFiles(folder).Length);
+    }
+
+    [Fact]
+    public async Task ConcurrentImportsOfOneFilenameKeepEveryCopy()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        var source = w.Zip(w.Payload());
+        var reviews = await Task.WhenAll(Enumerable.Range(0, 4)
+            .Select(_ => Task.Run(() => library.Import(source))));
+        Assert.Equal([0, 1, 2, 3], reviews.Select(imported => imported.Preview().ArchiveMatches.Count).Order());
+        var stored = Directory.GetFiles(Path.Combine(w.Game, "Servitor/archives"));
+        Assert.Equal(4, stored.Length);
+        var bytes = File.ReadAllBytes(source);
+        Assert.All(stored, path => Assert.Equal(bytes, File.ReadAllBytes(path)));
     }
 
     [Fact]
@@ -155,6 +233,9 @@ public sealed class ArchiveTests
         var repeated = w.Review(output);
         Assert.Equal(InstallState.Matching, repeated.State);
         Assert.True(Assert.Single(repeated.ArchiveMatches).SameFiles);
+        File.Delete(Path.Combine(w.Game, Workspace.Server));
+        w.Review(output).Apply();
+        Assert.Equal(w.Payload()[Workspace.Server], File.ReadAllBytes(Path.Combine(w.Game, Workspace.Server)));
     }
 
 }
