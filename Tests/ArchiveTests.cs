@@ -255,7 +255,7 @@ public sealed class ArchiveTests
         using (var file = File.Create(payload))
             file.SetLength(length);
         var archive = Path.Combine(w.Downloads, "large.7z");
-        var sevenZip = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip", "7z.exe");
+        var sevenZip = SevenZip.FindExecutable();
         Workspace.Run(sevenZip, "a", "-t7z", "-mx=1", "-m0=LZMA2:d=256m", "-mmt=1", archive, payload);
 
         w.Review(archive).Apply();
@@ -277,7 +277,7 @@ public sealed class ArchiveTests
             File.WriteAllBytes(dest, bytes);
         }
         var output = Path.Combine(w.Downloads, "fixture" + extension);
-        var sevenZip = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip", "7z.exe");
+        var sevenZip = SevenZip.FindExecutable();
         Workspace.Run(sevenZip, "a", "-t7z", output, Path.Combine(payload, "*"));
         var review = w.Review(output);
         review.Apply();
@@ -288,6 +288,45 @@ public sealed class ArchiveTests
         File.Delete(Path.Combine(w.Game, Workspace.Server));
         w.Review(output).Apply();
         Assert.Equal(w.Payload()[Workspace.Server], File.ReadAllBytes(Path.Combine(w.Game, Workspace.Server)));
+    }
+
+    [Fact]
+    public void NativeExtractionPreservesLiteralSelectionsAndArchiveOrder()
+    {
+        using var w = new Workspace();
+        var source = Path.Combine(w.Downloads, "fixture with spaces.7z");
+        var payload = Directory.CreateDirectory(Path.Combine(w.Downloads, "payload")).FullName;
+        foreach (var name in new[] { "a", "b", "c", "d" }) File.WriteAllText(Path.Combine(payload, name), name);
+        var sevenZip = SevenZip.FindExecutable();
+        Workspace.Run(sevenZip, "a", "-ms=off", source, Path.Combine(payload, "*"));
+        Workspace.Run(sevenZip, "rn", "--", source, "a", "  lead", "b", "./mods/./@日本語.bin", "d", "-last");
+        var review = w.Review(source);
+        review.Apply(["-last", "mods/@日本語.bin", "  lead"], []);
+        Assert.Equal("a", File.ReadAllText(Path.Combine(w.Game, "  lead")));
+        Assert.Equal("b", File.ReadAllText(Path.Combine(w.Game, "mods/@日本語.bin")));
+        Assert.Equal("d", File.ReadAllText(Path.Combine(w.Game, "-last")));
+        Assert.False(File.Exists(Path.Combine(w.Game, "c")));
+    }
+
+    [Fact]
+    public void NativeExtractionErrorPreservesInstalledFiles()
+    {
+        using var w = new Workspace();
+        var source = Path.Combine(w.Downloads, "fixture.7z");
+        var input = Path.Combine(w.Downloads, "fixture.txt");
+        byte[] payload = "fixture for a damaged native archive"u8.ToArray();
+        File.WriteAllBytes(input, payload);
+        Workspace.Run(SevenZip.FindExecutable(), "a", "-m0=Copy", source, input);
+        var installed = w.Write("fixture.txt", "original");
+        var review = w.Review(source);
+        var archive = File.ReadAllBytes(source);
+        int index = archive.AsSpan().IndexOf(payload);
+        Assert.True(index >= 0);
+        archive[index] ^= 1;
+        File.WriteAllBytes(source, archive);
+        Assert.Contains("7-Zip extraction failed", Assert.Throws<InvalidDataException>(() => review.Apply()).Message);
+        Assert.Equal("original", File.ReadAllText(installed));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(w.Game, "Servitor/staging")));
     }
 
 }

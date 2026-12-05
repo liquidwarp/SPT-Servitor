@@ -210,7 +210,7 @@ public sealed class Deployment
             var writes = files.ToDictionary(c => c.Path, c => Path.Combine(staging.FullName, "incoming", c.Path), GamePaths.Comparer);
             foreach (var folder in writes.Values.Select(path => Path.GetDirectoryName(path)!).Distinct(GamePaths.Comparer))
                 Directory.CreateDirectory(folder);
-            ModArchive.Stage(release, writes);
+            ModArchive.Stage(release, staging.FullName, writes);
             // Remove children before parents so a directory can become an archive file.
             foreach (var change in Changes.Where(c => c.Extra).OrderByDescending(c => c.Path.Length))
             {

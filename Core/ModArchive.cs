@@ -86,7 +86,7 @@ internal static class ModArchive
         return GamePaths.Validate(string.Join('/', parts));
     }
 
-    internal static void Stage(Release release, IReadOnlyDictionary<string, string> destinations)
+    internal static void Stage(Release release, string staging, IReadOnlyDictionary<string, string> destinations)
     {
         GamePaths.CheckLinks(release.Archive);
         using var input = File.OpenRead(release.Archive);
@@ -94,30 +94,26 @@ internal static class ModArchive
         var current = ReadManifest(release.Archive, archive);
         if (!current.SamePayload(release)) throw new IOException("Archive contents changed. Import it again.");
         if (destinations.Count == 0) return;
-        var targets = new Dictionary<string, string>(destinations, GamePaths.Comparer);
         if (archive.Type == ArchiveType.SevenZip)
         {
-            using var reader = archive.ExtractAllEntries();
-            while (reader.MoveToNextEntry())
+            var entries = new List<(string Name, string Target, long Size)>(destinations.Count);
+            foreach (var entry in archive.Entries)
             {
-                if (reader.Entry.IsDirectory || !targets.Remove(EntryPath(reader.Entry.Key, false), out var target)) continue;
-                using var stream = reader.OpenEntryStream();
-                using var output = new FileStream(target, FileMode.CreateNew);
-                stream.CopyTo(output);
-                if (targets.Count == 0) break;
+                if (!entry.IsDirectory && destinations.TryGetValue(EntryPath(entry.Key, false), out var target))
+                    entries.Add((entry.Key!, target, entry.Size));
             }
+            SevenZip.Extract(release.Archive, staging, entries);
         }
         else
         {
             foreach (var entry in archive.Entries.Where(e => !e.IsDirectory))
             {
-                if (!targets.Remove(EntryPath(entry.Key, false), out var target)) continue;
+                if (!destinations.TryGetValue(EntryPath(entry.Key, false), out var target)) continue;
                 using var stream = entry.OpenEntryStream();
                 using var output = new FileStream(target, FileMode.CreateNew);
                 stream.CopyTo(output);
             }
         }
-        if (targets.Count != 0) throw new InvalidDataException("Archive entries missing during extraction.");
         foreach (var (path, staged) in destinations)
             if (FileFingerprint.Read(staged) != release.Files[path])
                 throw new InvalidDataException($"Extracted contents differ from the archive header for {path}.");

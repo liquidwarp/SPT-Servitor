@@ -56,6 +56,13 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(
             workArea.X + (workArea.Width - width) / 2, workArea.Y + (workArea.Height - height) / 2,
             width, height), display);
+        try { SevenZip.FindExecutable(); }
+        catch (FileNotFoundException error)
+        {
+            GameLabel.Text = error.Message;
+            GameButton.IsEnabled = false;
+            return;
+        }
         if (GamePaths.IsGameFolder(folder)) _ = Run(() => OpenGame(folder));
     }
 

@@ -34,6 +34,7 @@ public sealed class ArchiveLibrary
 
     public ArchiveLibrary(string game)
     {
+        SevenZip.FindExecutable();
         Game = GamePaths.GameRoot(game);
         var folder = GamePaths.Target(Game, Deployment.ArchivesFolder);
         var unreadable = new List<string>();
