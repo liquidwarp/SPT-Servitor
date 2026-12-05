@@ -41,6 +41,8 @@ public sealed class ArchiveTests
     [InlineData("Servitor")]
     [InlineData("SERVITOR/Staging")]
     [InlineData("Servitor/staging/previous/backups/local.txt")]
+    [InlineData("SERVITOR/Archives")]
+    [InlineData("Servitor/archives/previous.zip")]
     public void InvalidLayoutsPreserveSource(string badPath)
     {
         using var w = new Workspace();
@@ -50,6 +52,31 @@ public sealed class ArchiveTests
         Assert.ThrowsAny<Exception>(() => w.Review(source));
         Assert.True(File.Exists(source));
         Assert.False(Directory.Exists(Path.Combine(w.Game, "Servitor")));
+    }
+
+    [Fact]
+    public void ImportKeepsTheOriginalNameAndNumbersCollisions()
+    {
+        using var w = new Workspace();
+        var source = Path.Combine(w.Downloads, "example.mod.zip");
+        File.Move(w.Zip(w.Payload()), source);
+        var folder = Path.Combine(w.Game, "Servitor", "archives");
+        var original = Path.Combine(folder, "example.mod.zip");
+        var first = File.ReadAllBytes(source);
+        w.Review(source);
+        Assert.Equal(first, File.ReadAllBytes(original));
+        Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+        w.Review(original);
+        Assert.Single(Directory.GetFiles(folder));
+
+        using (File.Open(original, FileMode.Open, FileAccess.Read, FileShare.None))
+            w.Review(source);
+        File.Copy(w.Zip(w.Payload(true)), source, overwrite: true);
+        w.Review(source);
+        Assert.Equal(first, File.ReadAllBytes(original));
+        Assert.Equal(first, File.ReadAllBytes(Path.Combine(folder, "example.mod-1.zip")));
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(Path.Combine(folder, "example.mod-2.zip")));
+        Assert.Equal(3, Directory.GetFiles(folder).Length);
     }
 
     [Fact]

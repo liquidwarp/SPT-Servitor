@@ -22,13 +22,10 @@ internal sealed record Release(string Archive, IReadOnlyDictionary<string, FileF
 
 internal static class ModArchive
 {
-    public static Release Inspect(string path)
+    public static Release Inspect(FileStream input)
     {
-        path = Path.GetFullPath(path);
-        GamePaths.CheckLinks(path);
-        using var input = File.OpenRead(path);
-        using var archive = ArchiveFactory.OpenArchive(input);
-        return ReadManifest(path, archive);
+        using var archive = ArchiveFactory.OpenArchive(input, new SharpCompress.Readers.ReaderOptions { LeaveStreamOpen = true });
+        return ReadManifest(input.Name, archive);
     }
 
     private static Release ReadManifest(string path, IArchive archive)

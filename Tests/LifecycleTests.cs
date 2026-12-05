@@ -257,6 +257,7 @@ public sealed class LifecycleTests
         var source = w.Zip(w.Payload());
         var plan = w.Review(source);
         var junction = Path.GetFullPath(linkedFolder, w.Game);
+        if (Directory.Exists(junction)) Directory.Move(junction, Path.Combine(w.Game, "before-junction"));
         Workspace.Run("cmd", "/d", "/c", "mklink", "/J", junction, w.Downloads);
         try { Assert.Throws<IOException>(() => plan.Apply()); }
         finally { Directory.Delete(junction); }

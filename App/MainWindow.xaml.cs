@@ -18,7 +18,11 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         var folder = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault()
             ?? Path.GetDirectoryName(Environment.ProcessPath!)!;
-        if (GamePaths.IsGameFolder(folder)) game = folder;
+        if (GamePaths.IsGameFolder(folder))
+        {
+            try { game = Deployment.PrepareGameFolder(folder); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Status.Text = error.Message; }
+        }
         GameLabel.Text = game ?? "Choose the SPT folder.";
         ArchivePath.TextChanged += (_, _) =>
         {
@@ -68,7 +72,7 @@ public sealed partial class MainWindow : Window
     {
         var folder = await new FolderPicker(AppWindow.Id).PickSingleFolderAsync();
         if (folder == null) return;
-        game = GamePaths.GameRoot(folder.Path);
+        game = Deployment.PrepareGameFolder(folder.Path);
         GameLabel.Text = game;
         ClearReview("");
     });

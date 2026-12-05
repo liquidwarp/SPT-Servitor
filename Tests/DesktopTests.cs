@@ -15,14 +15,9 @@ public sealed class DesktopTests
         var executable = Environment.GetEnvironmentVariable("SERVITOR_APP")!;
         if (fromGame)
         {
-            var publishDirectory = Path.GetDirectoryName(executable)!;
-            foreach (var file in Directory.EnumerateFiles(publishDirectory, "*", SearchOption.AllDirectories))
-            {
-                var copy = Path.Combine(w.Game, Path.GetRelativePath(publishDirectory, file));
-                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
-                File.Copy(file, copy);
-            }
-            executable = Path.Combine(w.Game, Path.GetFileName(executable));
+            var copy = Path.Combine(w.Game, "Servitor.exe");
+            File.Copy(executable, copy);
+            executable = copy;
         }
         var args = new List<string> { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
             Path.Combine(AppContext.BaseDirectory, "ExerciseDesktop.ps1"), executable, w.Game, archive };

@@ -16,11 +16,10 @@ try {
     }
     dotnet build Servitor.slnx -c $Configuration '-p:ServitorLocalBuild=true'
     if ($LASTEXITCODE) { throw 'Servitor build failed.' }
-    if ($Install -or $Test) {
-        $appOutput = dotnet msbuild App/Servitor.csproj "-p:Configuration=$Configuration" '-getProperty:TargetDir'
-        if ($LASTEXITCODE) { throw 'Could not resolve the Servitor build output.' }
-        $appExe = Join-Path $appOutput 'Servitor.exe'
-    }
+    $appOutput = Join-Path $PSScriptRoot "App/bin/$Configuration/publish"
+    dotnet publish App/Servitor.csproj -c $Configuration --no-build -o $appOutput '-p:ServitorLocalBuild=true'
+    if ($LASTEXITCODE) { throw 'Servitor publish failed.' }
+    $appExe = Join-Path $appOutput 'Servitor.exe'
     if ($Test) {
         $env:SERVITOR_APP = $appExe
         dotnet test Tests/Servitor.Tests.csproj -c $Configuration --no-build --filter 'Category!=Desktop'
@@ -34,9 +33,6 @@ try {
         $staging = Join-Path $installRoot ('.Servitor-' + [guid]::NewGuid().ToString('N') + '.tmp')
         try {
             [IO.File]::Copy($appExe, $staging)
-            Get-ChildItem -LiteralPath $appOutput -Force | Where-Object Name -ne 'Servitor.exe' | ForEach-Object {
-                Copy-Item -LiteralPath $_.FullName -Destination $installRoot -Recurse -Force
-            }
             [IO.File]::Move($staging, $destination, $true)
         } finally { [IO.File]::Delete($staging) }
         Write-Host "Installed $destination"

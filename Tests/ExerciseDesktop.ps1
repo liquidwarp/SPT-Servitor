@@ -58,6 +58,11 @@ try {
         $process.Refresh()
         if ($process.MainWindowHandle -ne 0) { [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle) }
     }
+    foreach ($directory in 'Servitor/archives', 'Servitor/staging') {
+        if (!(Test-Path -LiteralPath (Join-Path $Game $directory) -PathType Container)) {
+            throw "Startup did not create $directory."
+        }
+    }
     Import-Archive
     $null = Wait-For 'new comparison' { Named $window 'All archive files are new.' }
     $null = Wait-For 'new copy operation' { Named $window ('Copy ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }

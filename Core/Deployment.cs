@@ -25,6 +25,7 @@ public sealed record Change(string Path, FileState State, FileFingerprint? Befor
 public sealed class Deployment
 {
     private const string StagingFolder = "Servitor/staging";
+    private const string ArchivesFolder = "Servitor/archives";
     private readonly string game;
     private readonly Release release;
     public IReadOnlyList<Change> Changes { get; }
@@ -40,13 +41,63 @@ public sealed class Deployment
             changes.All(c => c.State == FileState.Matching) ? InstallState.Matching : InstallState.Partial;
     }
 
-    public static Deployment Preview(string game, string archive) =>
-        Compare(GamePaths.GameRoot(game), ModArchive.Inspect(archive));
+    public static string PrepareGameFolder(string folder)
+    {
+        var game = GamePaths.GameRoot(folder);
+        Directory.CreateDirectory(GamePaths.Target(game, ArchivesFolder));
+        Directory.CreateDirectory(GamePaths.Target(game, StagingFolder));
+        return game;
+    }
+
+    public static Deployment Preview(string game, string archive)
+    {
+        game = GamePaths.GameRoot(game);
+        archive = Path.GetFullPath(archive);
+        GamePaths.CheckLinks(archive);
+        using var source = File.OpenRead(archive);
+        var review = Compare(game, ModArchive.Inspect(source));
+        StoreArchive(game, source);
+        return review;
+    }
+
+    private static void StoreArchive(string game, FileStream source)
+    {
+        var folder = Directory.CreateDirectory(GamePaths.Target(game, ArchivesFolder));
+        if (GamePaths.Comparer.Equals(Path.GetDirectoryName(source.Name), folder.FullName)) return;
+
+        var name = Path.GetFileName(source.Name);
+        var stem = Path.GetFileNameWithoutExtension(name);
+        var extension = Path.GetExtension(name);
+        var temporary = Path.Combine(folder.FullName, $"{Guid.NewGuid():N}.tmp");
+        try
+        {
+            source.Position = 0;
+            using (var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                source.CopyTo(copy);
+
+            for (int n = 1; ; n++)
+            {
+                var destination = GamePaths.Target(game, $"{ArchivesFolder}/{name}");
+                try { File.Move(temporary, destination); return; }
+                catch (IOException) when (File.Exists(destination) || Directory.Exists(destination))
+                {
+                    var ending = $"-{n}{extension}";
+                    int length = Math.Min(stem.Length, 255 - ending.Length);
+                    if (length < 0) throw new PathTooLongException(name);
+                    if (length > 0 && length < stem.Length && char.IsHighSurrogate(stem[length - 1])) length--;
+                    name = stem[..length] + ending;
+                }
+            }
+        }
+        finally { File.Delete(temporary); }
+    }
 
     private static Deployment Compare(string game, Release release, HashSet<string>? selectedExtras = null)
     {
         if (release.Files.ContainsKey("Servitor") || release.Files.ContainsKey(StagingFolder) || release.Folders.Contains(StagingFolder))
             throw new IOException($"The archive conflicts with Servitor's staging folder: {StagingFolder}");
+        if (release.Files.ContainsKey(ArchivesFolder) || release.Folders.Contains(ArchivesFolder))
+            throw new IOException($"The archive conflicts with Servitor's archive folder: {ArchivesFolder}");
         var changes = new List<Change>();
         var parents = selectedExtras?.SelectMany(GamePaths.Parents).ToHashSet(GamePaths.Comparer);
         foreach (var (relative, entry) in release.Files)
