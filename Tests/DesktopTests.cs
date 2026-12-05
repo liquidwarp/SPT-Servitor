@@ -12,6 +12,12 @@ public sealed class DesktopTests
     {
         using var w = new Workspace();
         var archive = w.Zip(w.Payload());
+        if (!fromGame)
+        {
+            foreach (var (name, bytes) in new[] { ("Batch A.zip", new byte[] { 1 }), ("Batch B.zip", new byte[] { 2 }), ("Batch C.zip", new byte[] { 3 }) })
+                File.Move(w.Zip(new Dictionary<string, byte[]> { ["batch.ini"] = bytes }), Path.Combine(w.Downloads, name));
+            File.WriteAllText(Path.Combine(w.Downloads, "Damaged.zip"), "invalid");
+        }
         var executable = Environment.GetEnvironmentVariable("SERVITOR_APP")!;
         if (fromGame)
         {

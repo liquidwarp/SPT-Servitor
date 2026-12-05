@@ -7,21 +7,35 @@ namespace Servitor;
 
 public sealed partial class MainWindow : Window
 {
+    private readonly WindowFileDrop fileDrop;
     private ArchiveLibrary? library;
     private Deployment? review;
     private bool busy;
     private PreviewRow[] extraRows = [];
     private bool updatingSelection;
+    private ImportBatch? batch;
+
+    private sealed class ImportBatch(int selected)
+    {
+        public int Selected { get; } = selected;
+        public List<ImportedArchive> Archives { get; } = [];
+        public List<string> Issues { get; } = [];
+        public int Index;
+        public int Installed;
+        public int Skipped;
+        public int FailedReviews;
+    }
 
     public MainWindow()
     {
         InitializeComponent();
+        fileDrop = new(this, DropArchives);
         var folder = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault()
             ?? Path.GetDirectoryName(Environment.ProcessPath!)!;
         GameLabel.Text = "Choose the SPT folder.";
         ArchivePath.TextChanged += (_, _) =>
         {
-            if (!busy) ClearReview("");
+            if (!busy && batch == null) ClearReview("");
             UpdateButtons();
         };
         UpdateButtons();
@@ -36,7 +50,15 @@ public sealed partial class MainWindow : Window
         UpdateButtons();
         Actions.Visibility = Visibility.Collapsed;
         try { await action(); }
-        catch (Exception error) { ClearReview(error.Message); }
+        catch (Exception error)
+        {
+            if (batch == null) ClearReview(error.Message);
+            else
+            {
+                batch.Issues.Add(error.Message);
+                FinishBatch();
+            }
+        }
         finally
         {
             busy = false;
@@ -47,9 +69,10 @@ public sealed partial class MainWindow : Window
 
     private void UpdateButtons()
     {
-        GameButton.IsEnabled = !busy;
+        GameButton.IsEnabled = !busy && batch == null;
         Files.IsEnabled = !busy;
-        ArchivePath.IsEnabled = BrowseButton.IsEnabled = !busy && library != null;
+        ArchivePath.IsEnabled = BrowseButton.IsEnabled = GameButton.IsEnabled && library != null;
+        fileDrop.SetEnabled(BrowseButton.IsEnabled);
         ImportButton.IsEnabled = ArchivePath.IsEnabled && !string.IsNullOrWhiteSpace(ArchivePath.Text);
     }
 
@@ -62,6 +85,7 @@ public sealed partial class MainWindow : Window
         Files.Visibility = Visibility.Collapsed;
         ArchiveNotice.Visibility = Visibility.Collapsed;
         CleanupNotice.IsOpen = false;
+        BatchHeading.Visibility = BatchIssues.Visibility = Visibility.Collapsed;
         Status.Text = message;
     }
 
@@ -87,19 +111,107 @@ public sealed partial class MainWindow : Window
         var picker = new FileOpenPicker(AppWindow.Id);
         picker.FileTypeFilter.Add(".zip");
         picker.FileTypeFilter.Add(".7z");
-        var file = await picker.PickSingleFileAsync();
-        if (file == null) return;
-        ArchivePath.Text = file.Path;
-        await Compare(file.Path);
+        var files = await picker.PickMultipleFilesAsync();
+        if (files != null) await ImportArchives(files.Select(file => file.Path).ToArray());
     });
 
-    private async void Import(object sender, RoutedEventArgs e) =>
-        await Run(() => Compare(ArchivePath.Text.Trim().Trim('"')));
-
-    private async Task Compare(string archive)
+    private async void DropArchives(string[] dropped)
     {
-        ClearReview("Comparing files…");
-        review = await Task.Run(() => library!.Preview(archive));
+        if (busy || batch != null || library == null) return;
+        await Run(async () =>
+        {
+            var paths = new List<string>();
+            var issues = new List<string>();
+            foreach (var path in dropped)
+            {
+                var extension = Path.GetExtension(path);
+                if ((extension.Equals(".zip", StringComparison.OrdinalIgnoreCase) ||
+                     extension.Equals(".7z", StringComparison.OrdinalIgnoreCase)) && !Directory.Exists(path))
+                    paths.Add(path);
+                else issues.Add($"{Path.GetFileName(path)} — Drop a ZIP or 7z file.");
+            }
+            await ImportArchives(paths, issues);
+        });
+    }
+
+    private async void Import(object sender, RoutedEventArgs e) =>
+        await Run(() => ImportArchives([ArchivePath.Text.Trim().Trim('"')]));
+
+    private async Task ImportArchives(IReadOnlyList<string> paths, List<string>? dropIssues = null)
+    {
+        int total = paths.Count + (dropIssues?.Count ?? 0);
+        if (total == 0) return;
+        if (total == 1)
+        {
+            if (paths.Count == 0) { ClearReview(dropIssues![0]); return; }
+            ArchivePath.Text = paths[0];
+            ClearReview("Comparing files…");
+            ShowReview(await Task.Run(() => library!.Preview(paths[0])));
+            return;
+        }
+
+        batch = new(total);
+        if (dropIssues != null) batch.Issues.AddRange(dropIssues);
+        ArchivePath.Text = "";
+        ClearReview("");
+        for (int i = 0; i < paths.Count; i++)
+        {
+            var path = paths[i];
+            Status.Text = $"Importing {i + 1} of {paths.Count} · {Path.GetFileName(path)}";
+            try { batch.Archives.Add(await Task.Run(() => library!.Import(path))); }
+            catch (Exception error) { batch.Issues.Add($"{Path.GetFileName(path)} — Import failed. {error.Message}"); }
+        }
+        await ReviewNext();
+    }
+
+    private async Task ReviewNext()
+    {
+        var current = batch!;
+        while (current.Index < current.Archives.Count)
+        {
+            var archive = current.Archives[current.Index];
+            var name = Path.GetFileName(archive.Path);
+            ClearReview("Comparing files…");
+            BatchHeading.Text = $"Archive {current.Index + 1} of {current.Archives.Count} · {name}";
+            BatchHeading.Visibility = Visibility.Visible;
+            ShowIssues(current);
+            try
+            {
+                ShowReview(await Task.Run(archive.Preview));
+                return;
+            }
+            catch (Exception error)
+            {
+                current.Issues.Add($"{name} — Review failed. {error.Message}");
+                current.FailedReviews++;
+                current.Index++;
+            }
+        }
+        FinishBatch();
+    }
+
+    private void ShowIssues(ImportBatch current)
+    {
+        IssueText.Text = string.Join(Environment.NewLine, current.Issues);
+        BatchIssues.Visibility = current.Issues.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void FinishBatch()
+    {
+        var current = batch!;
+        batch = null;
+        int imported = current.Archives.Count;
+        var summary = $"{imported} of {current.Selected} archives imported · {current.Installed} installed · {current.Skipped} skipped";
+        if (current.FailedReviews > 0) summary += $" · {current.FailedReviews} failed during review or installation";
+        if (current.Index < imported) summary += $" · {imported - current.Index} left for later";
+        ClearReview(summary);
+        ShowIssues(current);
+        UpdateButtons();
+    }
+
+    private void ShowReview(Deployment deployment)
+    {
+        review = deployment;
         Status.Text = review.State switch
         {
             InstallState.Matching => "All archive files match the installed files.",
@@ -127,6 +239,10 @@ public sealed partial class MainWindow : Window
             CleanupNotice.IsOpen = true;
         }
         InstallButton.Content = review.RequiresCleanup ? "Install and replace conflicts" : "Install";
+        if (!review.RequiresCleanup && batch != null && batch.Index + 1 < batch.Archives.Count)
+            InstallButton.Content = "Install & next";
+        SkipButton.Visibility = batch == null ? Visibility.Collapsed : Visibility.Visible;
+        CancelButton.Content = batch == null ? "Cancel" : "Finish review";
         var rows = review.Changes.OrderByDescending(c => c.RequiredRemoval).ThenByDescending(c => c.Extra)
             .Select(c => new PreviewRow(c)).ToArray();
         extraRows = rows.Where(row => row.Optional).ToArray();
@@ -168,15 +284,40 @@ public sealed partial class MainWindow : Window
         SelectAll.IsEnabled = selected < extraRows.Length;
         InstallButton.IsEnabled = selected > 0 || review!.Changes.Any(c => c.RequiredRemoval || (!c.Extra && c.State != FileState.Matching));
     }
-    private void Cancel(object sender, RoutedEventArgs e) => ClearReview("");
+    private void Cancel(object sender, RoutedEventArgs e)
+    {
+        if (batch == null) ClearReview("");
+        else FinishBatch();
+    }
+
+    private async void Skip(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        batch!.Skipped++;
+        batch.Index++;
+        await ReviewNext();
+    });
 
     private async void Install(object sender, RoutedEventArgs e) => await Run(async () =>
     {
         if (review == null) return;
         var selectedExtras = extraRows.Where(row => row.Selected).Select(row => row.Change.Path).ToArray();
-        var name = Path.GetFileName(ArchivePath.Text.Trim().Trim('"'));
+        var name = Path.GetFileName(batch == null ? ArchivePath.Text : batch.Archives[batch.Index].Path);
         Status.Text = $"Installing {name}…";
-        await Task.Run(() => review.Apply(selectedExtras, replaceConflicts: review.RequiresCleanup));
-        ClearReview($"Installed {name}.");
+        try { await Task.Run(() => review.Apply(selectedExtras, replaceConflicts: review.RequiresCleanup)); }
+        catch (Exception error) when (batch != null)
+        {
+            batch.Issues.Add($"{name} — Installation failed. {error.Message}");
+            batch.FailedReviews++;
+            batch.Index++;
+            await ReviewNext();
+            return;
+        }
+        if (batch == null) ClearReview($"Installed {name}.");
+        else
+        {
+            batch.Installed++;
+            batch.Index++;
+            await ReviewNext();
+        }
     });
 }

@@ -50,6 +50,59 @@ function Import-Archive {
     $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Source)
     Invoke-Control $window 'Import archive'
 }
+
+function Select-Archives([string[]]$paths) {
+    Invoke-Control $window ('Browse' + [char]0x2026)
+    $byClass = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
+    $byId = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')
+    $dialog = Wait-For 'archive picker' {
+        foreach ($candidate in $window.FindAll($scope, $byClass)) {
+            if ($candidate.FindFirst($scope, $byId) -and (Named $candidate 'Open')) { return $candidate }
+        }
+    }
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class PickerInput {
+    [DllImport("user32")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32")] private static extern IntPtr GetDlgItem(IntPtr parent, int id);
+    [DllImport("user32", CharSet=CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wparam, string text);
+    [DllImport("user32")] private static extern bool PostMessage(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam);
+    public static void SetFileNames(IntPtr dialog, string names) {
+        var filename = GetDlgItem(dialog, 1148);
+        if (filename == IntPtr.Zero) throw new InvalidOperationException("Picker filename control missing.");
+        var combo = FindWindowEx(filename, IntPtr.Zero, "ComboBox", null);
+        if (combo == IntPtr.Zero) throw new InvalidOperationException("Picker filename combo missing.");
+        var field = FindWindowEx(combo, IntPtr.Zero, "Edit", null);
+        if (field == IntPtr.Zero) throw new InvalidOperationException("Picker filename edit missing.");
+        SendMessage(field, 0x000C, IntPtr.Zero, names);
+        PostMessage(dialog, 0x0111, new IntPtr(1), GetDlgItem(dialog, 1)); // WM_COMMAND / IDOK
+    }
+}
+'@
+    $names = ($paths | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    [PickerInput]::SetFileNames([IntPtr]::new($dialog.Current.NativeWindowHandle), $names)
+}
+
+function Test-Batch {
+    $downloads = Split-Path -Parent $Source
+    $paths = @('Batch A.zip', 'Batch B.zip', 'Batch C.zip', 'Damaged.zip') | ForEach-Object { Join-Path $downloads $_ }
+    Select-Archives $paths
+    $separator = ' ' + [char]0xb7 + ' '
+    $null = Wait-For 'first batch review' { Named $window ("Archive 1 of 3" + $separator + 'Batch A.zip') }
+    $stored = Join-Path $Game 'Servitor/archives'
+    if (!(Test-Path -LiteralPath (Join-Path $stored 'Batch B.zip'))) { throw 'The second archive was not imported upfront.' }
+    Invoke-Control $window 'Install & next'
+    $null = Wait-For 'fresh comparison after first install' { Named $window ('Overwrite ' + [char]0x2192 + ' batch.ini') }
+    Invoke-Control $window 'Skip'
+    Invoke-Control $window 'Finish review'
+    $null = Wait-For 'batch summary' { Named $window ("3 of 4 archives imported" + $separator + "1 installed" + $separator + "1 skipped" + $separator + "1 left for later") }
+    $issue = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty, 'IssueText')
+    if ($window.FindFirst($scope, $issue).Current.Name -notlike 'Damaged.zip*') { throw 'The summary did not identify the failed archive.' }
+    if ([IO.File]::ReadAllBytes((Join-Path $Game 'batch.ini'))[0] -ne 1) { throw 'Skipping changed the installed file.' }
+
+}
 $launch = @{ FilePath = $App; WorkingDirectory = $PSScriptRoot; PassThru = $true; WindowStyle = 'Hidden' }
 if (!$FromGameFolder) { $launch.ArgumentList = '"{0}"' -f $Game }
 $process = Start-Process @launch
@@ -63,6 +116,7 @@ try {
             throw "Startup did not create $directory."
         }
     }
+    if (!$FromGameFolder) { Test-Batch }
     Import-Archive
     $null = Wait-For 'new comparison' { Named $window 'All archive files are new.' }
     if ($FromGameFolder) {

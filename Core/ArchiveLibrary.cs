@@ -4,6 +4,23 @@ namespace Servitor.Core;
 
 public sealed record ArchiveMatch(string Name, int Unchanged, int Changed, bool SameFiles);
 
+public sealed class ImportedArchive
+{
+    private readonly string game;
+    private readonly Release release;
+    private readonly IReadOnlyList<ArchiveMatch> matches;
+
+    internal ImportedArchive(string game, Release release, IReadOnlyList<ArchiveMatch> matches)
+    {
+        this.game = game;
+        this.release = release;
+        this.matches = matches;
+    }
+
+    public string Path => release.Archive;
+    public Deployment Preview() => Deployment.Review(game, release, matches);
+}
+
 public sealed class ArchiveLibrary
 {
     private readonly Dictionary<string, IReadOnlyDictionary<string, FileFingerprint>> manifests = new(GamePaths.Comparer);
@@ -36,9 +53,53 @@ public sealed class ArchiveLibrary
         UnreadableArchives = unreadable;
     }
 
-    public Deployment Preview(string archive) => Deployment.Preview(this, archive);
+    public Deployment Preview(string archive) => Import(archive).Preview();
 
-    internal IReadOnlyList<ArchiveMatch> Record(string name, Release incoming)
+    public ImportedArchive Import(string archive)
+    {
+        var game = GamePaths.GameRoot(Game);
+        archive = Path.GetFullPath(archive);
+        GamePaths.CheckLinks(archive);
+        using var source = File.OpenRead(archive);
+        var release = ModArchive.Inspect(source);
+        Deployment.ValidateLayout(release);
+        var name = StoreArchive(game, source);
+        return new(game, release, Record(name, release));
+    }
+
+    private static string StoreArchive(string game, FileStream source)
+    {
+        var folder = Directory.CreateDirectory(GamePaths.Target(game, Deployment.ArchivesFolder));
+        var name = Path.GetFileName(source.Name);
+        if (GamePaths.Comparer.Equals(Path.GetDirectoryName(source.Name), folder.FullName)) return name;
+
+        var stem = Path.GetFileNameWithoutExtension(name);
+        var extension = Path.GetExtension(name);
+        var temporary = Path.Combine(folder.FullName, $"{Guid.NewGuid():N}.tmp");
+        try
+        {
+            source.Position = 0;
+            using (var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                source.CopyTo(copy);
+
+            for (int n = 1; ; n++)
+            {
+                var destination = GamePaths.Target(game, $"{Deployment.ArchivesFolder}/{name}");
+                try { File.Move(temporary, destination); return name; }
+                catch (IOException) when (File.Exists(destination) || Directory.Exists(destination))
+                {
+                    var ending = $"-{n}{extension}";
+                    int length = Math.Min(stem.Length, 255 - ending.Length);
+                    if (length < 0) throw new PathTooLongException(name);
+                    if (length > 0 && length < stem.Length && char.IsHighSurrogate(stem[length - 1])) length--;
+                    name = stem[..length] + ending;
+                }
+            }
+        }
+        finally { File.Delete(temporary); }
+    }
+
+    private IReadOnlyList<ArchiveMatch> Record(string name, Release incoming)
     {
         lock (manifests)
         {

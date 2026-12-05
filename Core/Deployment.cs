@@ -52,56 +52,23 @@ public sealed class Deployment
 
     public static Deployment Preview(string game, string archive) => new ArchiveLibrary(game).Preview(archive);
 
-    internal static Deployment Preview(ArchiveLibrary library, string archive)
+    internal static Deployment Review(string game, Release release, IReadOnlyList<ArchiveMatch> matches)
     {
-        var game = GamePaths.GameRoot(library.Game);
-        archive = Path.GetFullPath(archive);
-        GamePaths.CheckLinks(archive);
-        using var source = File.OpenRead(archive);
-        var review = Compare(game, ModArchive.Inspect(source));
-        var storedName = StoreArchive(game, source);
-        review.ArchiveMatches = library.Record(storedName, review.release);
+        var review = Compare(GamePaths.GameRoot(game), release);
+        review.ArchiveMatches = matches;
         return review;
     }
 
-    private static string StoreArchive(string game, FileStream source)
-    {
-        var folder = Directory.CreateDirectory(GamePaths.Target(game, ArchivesFolder));
-        var name = Path.GetFileName(source.Name);
-        if (GamePaths.Comparer.Equals(Path.GetDirectoryName(source.Name), folder.FullName)) return name;
-
-        var stem = Path.GetFileNameWithoutExtension(name);
-        var extension = Path.GetExtension(name);
-        var temporary = Path.Combine(folder.FullName, $"{Guid.NewGuid():N}.tmp");
-        try
-        {
-            source.Position = 0;
-            using (var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                source.CopyTo(copy);
-
-            for (int n = 1; ; n++)
-            {
-                var destination = GamePaths.Target(game, $"{ArchivesFolder}/{name}");
-                try { File.Move(temporary, destination); return name; }
-                catch (IOException) when (File.Exists(destination) || Directory.Exists(destination))
-                {
-                    var ending = $"-{n}{extension}";
-                    int length = Math.Min(stem.Length, 255 - ending.Length);
-                    if (length < 0) throw new PathTooLongException(name);
-                    if (length > 0 && length < stem.Length && char.IsHighSurrogate(stem[length - 1])) length--;
-                    name = stem[..length] + ending;
-                }
-            }
-        }
-        finally { File.Delete(temporary); }
-    }
-
-    private static Deployment Compare(string game, Release release, HashSet<string>? selectedExtras = null)
+    internal static void ValidateLayout(Release release)
     {
         if (release.Files.ContainsKey("Servitor") || release.Files.ContainsKey(StagingFolder) || release.Folders.Contains(StagingFolder))
             throw new IOException($"The archive conflicts with Servitor's staging folder: {StagingFolder}");
         if (release.Files.ContainsKey(ArchivesFolder) || release.Folders.Contains(ArchivesFolder))
             throw new IOException($"The archive conflicts with Servitor's archive folder: {ArchivesFolder}");
+    }
+
+    private static Deployment Compare(string game, Release release, HashSet<string>? selectedExtras = null)
+    {
         var changes = new List<Change>();
         var parents = selectedExtras?.SelectMany(GamePaths.Parents).ToHashSet(GamePaths.Comparer);
         foreach (var (relative, entry) in release.Files)
