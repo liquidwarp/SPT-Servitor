@@ -65,6 +65,9 @@ try {
     }
     Import-Archive
     $null = Wait-For 'new comparison' { Named $window 'All archive files are new.' }
+    if ($FromGameFolder) {
+        $null = Wait-For 'possible update notice' { Named $window 'This archive may be an update of previous.zip. Of the shared files, 1 changed and 0 stayed the same.' }
+    }
     $null = Wait-For 'new copy operation' { Named $window ('Copy ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
     Invoke-Control $window 'Cancel'
     $client = Join-Path $Game 'BepInEx/plugins/Fixture/Client.dll'

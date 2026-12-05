@@ -32,6 +32,9 @@
         </Grid>
         <StackPanel Grid.Row="3" Spacing="8">
             <TextBlock x:Name="Status" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
+            <ScrollViewer x:Name="ArchiveNotice" Visibility="Collapsed" MaxHeight="128">
+                <TextBlock x:Name="ArchiveMessage" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
+            </ScrollViewer>
             <InfoBar x:Name="CleanupNotice" IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite"/>
         </StackPanel>
         <ListView x:Name="Files" Grid.Row="4" Visibility="Collapsed" Header="Copy preview" AutomationProperties.Name="Copy preview" SelectionMode="None">

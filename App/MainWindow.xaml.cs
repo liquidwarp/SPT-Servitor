@@ -7,7 +7,7 @@ namespace Servitor;
 
 public sealed partial class MainWindow : Window
 {
-    private string? game;
+    private ArchiveLibrary? library;
     private Deployment? review;
     private bool busy;
     private PreviewRow[] extraRows = [];
@@ -18,12 +18,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         var folder = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault()
             ?? Path.GetDirectoryName(Environment.ProcessPath!)!;
-        if (GamePaths.IsGameFolder(folder))
-        {
-            try { game = Deployment.PrepareGameFolder(folder); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Status.Text = error.Message; }
-        }
-        GameLabel.Text = game ?? "Choose the SPT folder.";
+        GameLabel.Text = "Choose the SPT folder.";
         ArchivePath.TextChanged += (_, _) =>
         {
             if (!busy) ClearReview("");
@@ -31,6 +26,7 @@ public sealed partial class MainWindow : Window
         };
         UpdateButtons();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(880, 1920));
+        if (GamePaths.IsGameFolder(folder)) _ = Run(() => OpenGame(folder));
     }
 
     private async Task Run(Func<Task> action)
@@ -53,7 +49,7 @@ public sealed partial class MainWindow : Window
     {
         GameButton.IsEnabled = !busy;
         Files.IsEnabled = !busy;
-        ArchivePath.IsEnabled = BrowseButton.IsEnabled = !busy && game != null;
+        ArchivePath.IsEnabled = BrowseButton.IsEnabled = !busy && library != null;
         ImportButton.IsEnabled = ArchivePath.IsEnabled && !string.IsNullOrWhiteSpace(ArchivePath.Text);
     }
 
@@ -64,6 +60,7 @@ public sealed partial class MainWindow : Window
         Files.ItemsSource = null;
         extraRows = [];
         Files.Visibility = Visibility.Collapsed;
+        ArchiveNotice.Visibility = Visibility.Collapsed;
         CleanupNotice.IsOpen = false;
         Status.Text = message;
     }
@@ -72,10 +69,18 @@ public sealed partial class MainWindow : Window
     {
         var folder = await new FolderPicker(AppWindow.Id).PickSingleFolderAsync();
         if (folder == null) return;
-        game = Deployment.PrepareGameFolder(folder.Path);
-        GameLabel.Text = game;
-        ClearReview("");
+        await OpenGame(folder.Path);
     });
+
+    private async Task OpenGame(string folder)
+    {
+        ClearReview("Reading stored archive manifests…");
+        var game = Deployment.PrepareGameFolder(folder);
+        library = await Task.Run(() => new ArchiveLibrary(game));
+        GameLabel.Text = library.Game;
+        Status.Text = library.UnreadableArchives.Count == 0 ? "" :
+            $"Could not read {string.Join(", ", library.UnreadableArchives)} while loading stored archives.";
+    }
 
     private async void Browse(object sender, RoutedEventArgs e) => await Run(async () =>
     {
@@ -94,13 +99,20 @@ public sealed partial class MainWindow : Window
     private async Task Compare(string archive)
     {
         ClearReview("Comparing files…");
-        review = await Task.Run(() => Deployment.Preview(game!, archive));
+        review = await Task.Run(() => library!.Preview(archive));
         Status.Text = review.State switch
         {
             InstallState.Matching => "All archive files match the installed files.",
             InstallState.New => "All archive files are new.",
             _ => "Partial overlap with the installation. Review the files below."
         };
+        if (review.ArchiveMatches.Count > 0)
+        {
+            ArchiveMessage.Text = string.Join(Environment.NewLine, review.ArchiveMatches.Select(match => match.SameFiles
+                ? $"Same files as {match.Name}."
+                : $"This archive may be an update of {match.Name}. Of the shared files, {match.Changed} changed and {match.Unchanged} stayed the same."));
+            ArchiveNotice.Visibility = Visibility.Visible;
+        }
         int files = review.Changes.Count(c => c.State == FileState.ExtraFile);
         int folders = review.Changes.Count(c => c.State == FileState.ExtraDirectory);
         if (files + folders > 0)

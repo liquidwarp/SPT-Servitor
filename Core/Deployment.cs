@@ -25,10 +25,11 @@ public sealed record Change(string Path, FileState State, FileFingerprint? Befor
 public sealed class Deployment
 {
     private const string StagingFolder = "Servitor/staging";
-    private const string ArchivesFolder = "Servitor/archives";
+    internal const string ArchivesFolder = "Servitor/archives";
     private readonly string game;
     private readonly Release release;
     public IReadOnlyList<Change> Changes { get; }
+    public IReadOnlyList<ArchiveMatch> ArchiveMatches { get; private set; } = [];
     public InstallState State { get; }
     public bool RequiresCleanup => Changes.Any(c => c.RequiredRemoval);
 
@@ -49,23 +50,26 @@ public sealed class Deployment
         return game;
     }
 
-    public static Deployment Preview(string game, string archive)
+    public static Deployment Preview(string game, string archive) => new ArchiveLibrary(game).Preview(archive);
+
+    internal static Deployment Preview(ArchiveLibrary library, string archive)
     {
-        game = GamePaths.GameRoot(game);
+        var game = GamePaths.GameRoot(library.Game);
         archive = Path.GetFullPath(archive);
         GamePaths.CheckLinks(archive);
         using var source = File.OpenRead(archive);
         var review = Compare(game, ModArchive.Inspect(source));
-        StoreArchive(game, source);
+        var storedName = StoreArchive(game, source);
+        review.ArchiveMatches = library.Record(storedName, review.release);
         return review;
     }
 
-    private static void StoreArchive(string game, FileStream source)
+    private static string StoreArchive(string game, FileStream source)
     {
         var folder = Directory.CreateDirectory(GamePaths.Target(game, ArchivesFolder));
-        if (GamePaths.Comparer.Equals(Path.GetDirectoryName(source.Name), folder.FullName)) return;
-
         var name = Path.GetFileName(source.Name);
+        if (GamePaths.Comparer.Equals(Path.GetDirectoryName(source.Name), folder.FullName)) return name;
+
         var stem = Path.GetFileNameWithoutExtension(name);
         var extension = Path.GetExtension(name);
         var temporary = Path.Combine(folder.FullName, $"{Guid.NewGuid():N}.tmp");
@@ -78,7 +82,7 @@ public sealed class Deployment
             for (int n = 1; ; n++)
             {
                 var destination = GamePaths.Target(game, $"{ArchivesFolder}/{name}");
-                try { File.Move(temporary, destination); return; }
+                try { File.Move(temporary, destination); return name; }
                 catch (IOException) when (File.Exists(destination) || Directory.Exists(destination))
                 {
                     var ending = $"-{n}{extension}";

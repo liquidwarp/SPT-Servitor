@@ -55,6 +55,33 @@ public sealed class ArchiveTests
     }
 
     [Fact]
+    public void StartupMatchesStoredManifestsWithoutReopeningArchives()
+    {
+        using var w = new Workspace();
+        var folder = Directory.CreateDirectory(Path.Combine(w.Game, "Servitor/archives")).FullName;
+        var previous = Path.Combine(folder, "previous.zip");
+        File.Move(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [1], ["old"] = [2] }), previous);
+        File.WriteAllText(Path.Combine(folder, "damaged.zip"), "not an archive");
+        var library = new ArchiveLibrary(w.Game);
+        Assert.Equal(["damaged.zip"], library.UnreadableArchives);
+
+        using var locked = File.Open(previous, FileMode.Open, FileAccess.Read, FileShare.None);
+        var update = w.Zip(new Dictionary<string, byte[]> { [Workspace.Client.ToUpperInvariant()] = [3], ["new"] = [2] });
+        Assert.Equal(new ArchiveMatch("previous.zip", 0, 1, false), Assert.Single(library.Preview(update).ArchiveMatches));
+        var matches = library.Preview(update).ArchiveMatches;
+        Assert.Equal([new ArchiveMatch(Path.GetFileName(update), 2, 0, true), new ArchiveMatch("previous.zip", 0, 1, false)], matches);
+
+        var storedCopy = Path.Combine(folder, Path.GetFileNameWithoutExtension(update) + "-1.zip");
+        Assert.DoesNotContain(library.Preview(storedCopy).ArchiveMatches, m => m.Name == Path.GetFileName(storedCopy));
+        var unrelated = w.Zip(new Dictionary<string, byte[]> { ["different/file"] = [3] });
+        Assert.Empty(library.Preview(unrelated).ArchiveMatches);
+        var subset = w.Zip(new Dictionary<string, byte[]> { ["./new"] = [2] });
+        Assert.Collection(library.Preview(subset).ArchiveMatches,
+            m => Assert.Equal(new ArchiveMatch(Path.GetFileName(storedCopy), 1, 0, false), m),
+            m => Assert.Equal(new ArchiveMatch(Path.GetFileName(update), 1, 0, false), m));
+    }
+
+    [Fact]
     public void ImportKeepsTheOriginalNameAndNumbersCollisions()
     {
         using var w = new Workspace();
@@ -125,7 +152,9 @@ public sealed class ArchiveTests
         var review = w.Review(output);
         review.Apply();
         Assert.Equal(w.Payload()[Workspace.Client], File.ReadAllBytes(Path.Combine(w.Game, Workspace.Client)));
-        Assert.Equal(InstallState.Matching, w.Review(output).State);
+        var repeated = w.Review(output);
+        Assert.Equal(InstallState.Matching, repeated.State);
+        Assert.True(Assert.Single(repeated.ArchiveMatches).SameFiles);
     }
 
 }

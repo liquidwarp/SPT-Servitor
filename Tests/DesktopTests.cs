@@ -15,6 +15,8 @@ public sealed class DesktopTests
         var executable = Environment.GetEnvironmentVariable("SERVITOR_APP")!;
         if (fromGame)
         {
+            var archives = Directory.CreateDirectory(Path.Combine(w.Game, "Servitor/archives"));
+            File.Move(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [9] }), Path.Combine(archives.FullName, "previous.zip"));
             var copy = Path.Combine(w.Game, "Servitor.exe");
             File.Copy(executable, copy);
             executable = copy;
