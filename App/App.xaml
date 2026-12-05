@@ -51,6 +51,9 @@
             <Style TargetType="TextBlock">
                 <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
             </Style>
+            <Style TargetType="MenuFlyoutItem" BasedOn="{StaticResource DefaultMenuFlyoutItemStyle}">
+                <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+            </Style>
             <Style x:Key="ConsoleLabel" TargetType="TextBlock">
                 <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
                 <Setter Property="FontSize" Value="12"/>

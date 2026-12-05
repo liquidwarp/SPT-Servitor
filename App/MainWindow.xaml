@@ -92,7 +92,8 @@
                             <ScrollViewer x:Name="ArchiveNotice" Visibility="Collapsed" MaxHeight="128">
                                 <TextBlock x:Name="ArchiveMessage" Foreground="{ThemeResource ConsoleText}" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
                             </ScrollViewer>
-                            <InfoBar x:Name="CleanupNotice" IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite"/>
+                            <InfoBar x:Name="CleanupNotice" FontFamily="{StaticResource ContentControlThemeFontFamily}"
+                                     IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite"/>
                         </StackPanel>
                     </StackPanel>
                     <Grid x:Name="WorkspaceBody" Grid.Row="1">
