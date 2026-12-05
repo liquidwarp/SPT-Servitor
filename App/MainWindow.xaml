@@ -26,6 +26,8 @@
             <SelectorBar x:Name="ModeSelector" AutomationProperties.Name="Archive operation">
                 <SelectorBarItem x:Name="InstallMode" Text="Install" AutomationProperties.Name="Install mode"/>
                 <SelectorBarItem x:Name="UninstallMode" Text="Uninstall" AutomationProperties.Name="Uninstall mode"/>
+                <SelectorBarItem x:Name="AuditMode" Text="Audit" AutomationProperties.Name="Audit mode"/>
+                <SelectorBarItem x:Name="ArchivesMode" Text="Archives" AutomationProperties.Name="Archives mode"/>
             </SelectorBar>
         </StackPanel>
         <Grid Grid.Row="1" ColumnSpacing="12">
@@ -36,7 +38,7 @@
             <Button x:Name="GameButton" Content="SPT folder" Click="ChooseGame"/>
             <TextBlock x:Name="GameLabel" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </Grid>
-        <Grid Grid.Row="2" ColumnSpacing="8">
+        <Grid x:Name="ImportControls" Grid.Row="2" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -47,6 +49,7 @@
             <Button x:Name="BrowseButton" Grid.Column="1" Content="Browse…" Click="Browse"/>
             <Button x:Name="ImportButton" Grid.Column="2" Content="Import archive" Click="Import"/>
         </Grid>
+        <Button x:Name="RefreshButton" Grid.Row="2" Content="Refresh" Visibility="Collapsed" Click="RefreshReport"/>
         <StackPanel Grid.Row="3" Spacing="8">
             <TextBlock x:Name="BatchHeading" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap"
                        Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
@@ -59,6 +62,8 @@
             </ScrollViewer>
             <InfoBar x:Name="CleanupNotice" IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite"/>
         </StackPanel>
+        <ListView x:Name="ReportList" Grid.Row="4" Visibility="Collapsed" SelectionMode="None"
+                  ItemContainerStyle="{StaticResource PreviewItem}"/>
         <Grid x:Name="ReviewLists" Grid.Row="4" Visibility="Collapsed">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>

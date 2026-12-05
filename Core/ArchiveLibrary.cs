@@ -3,6 +3,8 @@ using SharpCompress.Common;
 namespace Servitor.Core;
 
 public sealed record ArchiveMatch(string Name, int Unchanged, int Changed, bool SameFiles);
+public sealed record AuditReport(int ArchivesChecked, IReadOnlyList<string> MissingFiles,
+    IReadOnlyList<string> ExtraFiles, IReadOnlyList<string> UnreadableArchives);
 
 public sealed class ImportedArchive
 {
@@ -36,16 +38,58 @@ public sealed class ArchiveLibrary
     {
         SevenZip.FindExecutable();
         Game = GamePaths.GameRoot(game);
-        var folder = GamePaths.Target(Game, Deployment.ArchivesFolder);
+        UnreadableArchives = StoredFiles().Where(file => ReadStoredManifest(file) == null)
+            .Select(file => file.Name).ToArray();
+    }
+
+    private IEnumerable<FileInfo> StoredFiles()
+    {
+        var folder = new DirectoryInfo(GamePaths.Target(Game, Deployment.ArchivesFolder));
+        return folder.Exists ? folder.EnumerateFiles().OrderBy(file => file.Name, GamePaths.Comparer) : [];
+    }
+
+    public IReadOnlyList<string> ListArchives() => StoredFiles().Select(file => file.Name).ToArray();
+
+    public AuditReport Audit()
+    {
+        var expected = new HashSet<string>(GamePaths.Comparer);
+        var modFolders = new HashSet<string>(GamePaths.Comparer);
         var unreadable = new List<string>();
-        if (Directory.Exists(folder))
+        int checkedArchives = 0;
+        foreach (var file in StoredFiles())
         {
-            foreach (var file in new DirectoryInfo(folder).EnumerateFiles())
+            if (ReadStoredManifest(file) is not { } manifest)
             {
-                if (ReadStoredManifest(file) == null) unreadable.Add(file.Name);
+                unreadable.Add(file.Name);
+                continue;
+            }
+            checkedArchives++;
+            expected.UnionWith(manifest.Release.Files.Keys);
+            modFolders.UnionWith(manifest.Release.Folders.Where(GamePaths.IsCleanupFolder));
+        }
+
+        var missing = expected.Where(path => !File.Exists(GamePaths.Target(Game, path))).Order(GamePaths.Comparer).ToArray();
+        var extra = new List<string>();
+        foreach (var folder in modFolders)
+        {
+            var path = GamePaths.Target(Game, folder);
+            if (Directory.Exists(path)) ScanFolder(path);
+            else if (File.Exists(path) && !expected.Contains(folder)) extra.Add(folder);
+        }
+        extra.Sort(GamePaths.Comparer);
+        return new(checkedArchives, missing, extra, unreadable);
+
+        void ScanFolder(string directory)
+        {
+            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+            {
+                var relative = Path.GetRelativePath(Game, entry.FullName).Replace('\\', '/');
+                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException($"Linked paths are unsupported: {relative}");
+                if (entry is DirectoryInfo) ScanFolder(entry.FullName);
+                else if (!expected.Contains(relative) && !GamePaths.IsLicenseFile(relative)) extra.Add(relative);
             }
         }
-        UnreadableArchives = unreadable;
     }
 
     public Deployment Preview(string archive, DeploymentMode mode = DeploymentMode.Install) => Import(archive).Preview(mode);
@@ -121,7 +165,9 @@ public sealed class ArchiveLibrary
 
             using var source = file.OpenRead();
             file.Refresh();
-            var stored = new StoredManifest(ModArchive.Inspect(source), file);
+            var release = ModArchive.Inspect(source);
+            Deployment.ValidateLayout(release);
+            var stored = new StoredManifest(release, file);
             lock (manifests) manifests[file.Name] = stored;
             return stored;
         }

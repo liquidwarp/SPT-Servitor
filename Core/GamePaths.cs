@@ -37,6 +37,8 @@ public static class GamePaths
     internal static bool InsideModFolder(string path) =>
         ModRoots.Any(root => Under(path, root) && path.IndexOf('/', root.Length + 1) >= 0);
 
+    internal static bool IsCleanupFolder(string path) => IsModFolder(path) && !InStockPluginFolder(path);
+
     internal static string Validate(string name)
     {
         var normalized = name.Replace('\\', '/');

@@ -55,6 +55,61 @@ public sealed class ArchiveTests
     }
 
     [Fact]
+    public void AuditCombinesStoredPathsAndUsesInstallCleanupScope()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        library.Import(w.Zip(new Dictionary<string, byte[]> {
+            [Workspace.Client] = [1], [Workspace.Server] = [2], [Workspace.Config] = [3],
+            ["BepInEx/plugins/spt/packaged.dll"] = [4], ["BepInEx/plugins/Fixture/LICENSE"] = [5]
+        }));
+        library.Import(w.Zip(new Dictionary<string, byte[]> {
+            [Workspace.Client.ToUpperInvariant()] = [6], ["BepInEx/plugins/Fixture/second.dll"] = [7]
+        }));
+        w.Write("BepInEx/plugins/Fixture/second.dll", "locally modified");
+        w.Write(Workspace.Config, "local config");
+        w.Write("BepInEx/plugins/Fixture/old/nested.txt", "extra");
+        w.Write("SPT_Runtime/user/mods/Fixture", "file occupying the mod folder");
+        w.Write("BepInEx/plugins/Fixture/COPYING.md", "license");
+        w.Write("BepInEx/plugins/spt/local.dll", "stock");
+        w.Write("BepInEx/plugins/Other/other.dll", "unrelated");
+        w.Write("BepInEx/config/loose.cfg", "unrelated");
+
+        var report = library.Audit();
+        Assert.Equal(2, report.ArchivesChecked);
+        Assert.Empty(report.UnreadableArchives);
+        Assert.Equal([Workspace.Client, "BepInEx/plugins/spt/packaged.dll", Workspace.Server],
+            report.MissingFiles, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(["BepInEx/plugins/Fixture/old/nested.txt", "SPT_Runtime/user/mods/Fixture"],
+            report.ExtraFiles, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal("extra", File.ReadAllText(Path.Combine(w.Game, report.ExtraFiles[0])));
+        Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+    }
+
+    [Fact]
+    public void ArchiveListAndAuditReflectTheCurrentStoredCopies()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        Assert.Empty(library.ListArchives());
+        Assert.Equal(0, library.Audit().ArchivesChecked);
+        var archived = w.Write("Servitor/archives/A.zip", "damaged");
+        var second = Path.Combine(w.Game, "Servitor/archives/b.zip");
+        File.Move(w.Zip(w.Payload()), second);
+        Assert.Equal(["A.zip", "b.zip"], library.ListArchives());
+        var report = library.Audit();
+        Assert.Equal(["A.zip"], report.UnreadableArchives);
+        Assert.Contains(Workspace.Server, report.MissingFiles);
+
+        File.Delete(second);
+        File.Copy(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [1] }), archived, true);
+        Assert.Equal(["A.zip"], library.ListArchives());
+        report = library.Audit();
+        Assert.Empty(report.UnreadableArchives);
+        Assert.Equal([Workspace.Client], report.MissingFiles);
+    }
+
+    [Fact]
     public void StartupMatchesStoredManifestsWithoutReopeningArchives()
     {
         using var w = new Workspace();

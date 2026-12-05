@@ -198,6 +198,15 @@ try {
     Invoke-Control $window 'Cancel'
     $client = Join-Path $Game 'BepInEx/plugins/Fixture/Client.dll'
     if (Test-Path -LiteralPath $client) { throw 'Cancel installed a file.' }
+    $tab = Wait-For 'audit mode' { Named $window 'Audit mode' }
+    $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For 'missing client in audit' { Named $window ('Missing ' + [char]0x2014 + ' BepInEx/plugins/Fixture/Client.dll') }
+    if (Named $window 'Import archive') { throw 'Import is visible during audit.' }
+    $tab = Named $window 'Archives mode'
+    $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For 'stored archive listed' { Named $window ([IO.Path]::GetFileName($Source)) }
+    $tab = Named $window 'Install mode'
+    $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Import-Archive
     (RowToggle 'BepInEx/plugins/Fixture/Client.dll').Toggle()
     Invoke-Control $window 'Install'

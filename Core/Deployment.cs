@@ -109,8 +109,7 @@ public sealed class Deployment
         {
             bool install = !uninstall && (installPaths == null || installPaths.Contains(folder));
             bool modFolder = GamePaths.IsModFolder(folder);
-            bool scanExtras = modFolder && (parents == null || parents.Contains(folder)) &&
-                !GamePaths.InStockPluginFolder(folder);
+            bool scanExtras = GamePaths.IsCleanupFolder(folder) && (parents == null || parents.Contains(folder));
             if (!install && !scanExtras) continue;
             var path = GamePaths.Target(game, folder);
             if (GamePaths.Comparer.Equals(path, release.Archive))
