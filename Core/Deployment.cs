@@ -12,6 +12,7 @@ public sealed record Change(string Path, FileState State, FileFingerprint? Befor
     public bool OptionalExtra => Extra && !RequiredRemoval;
     public bool CanSelect => State is not (FileState.Matching or FileState.Missing);
     internal (long Size, DateTime Written)? ExtraStamp { get; init; }
+    internal InstalledPlugin? ConfigOwner { get; init; }
     public string PreviewText(bool cleanup) => State switch
     {
         FileState.New => $"Copy → {Path}",
@@ -24,6 +25,8 @@ public sealed record Change(string Path, FileState State, FileFingerprint? Befor
         FileState.ExtraDirectory when RequiredRemoval => $"Remove blocking folder → {Path}/",
         FileState.ExtraFile when RequiredRemoval => $"Remove blocking file → {Path}",
         FileState.ExtraDirectory => $"{(cleanup ? "Remove" : "Keep")} extra folder → {Path}/",
+        FileState.ExtraFile when ConfigOwner is { } plugin =>
+            $"{(cleanup ? "Remove" : "Keep")} config for {plugin.Name} {plugin.Version} → {Path}",
         FileState.ExtraFile => $"{(cleanup ? "Remove" : "Keep")} extra file → {Path}",
         _ => throw new ArgumentOutOfRangeException()
     };
@@ -74,7 +77,8 @@ public sealed class Deployment
     }
 
     internal static Deployment Compare(string game, Release release, IReadOnlyList<ArchiveMatch> matches,
-        DeploymentMode mode, HashSet<string>? selectedExtras = null, HashSet<string>? installPaths = null)
+        DeploymentMode mode, HashSet<string>? selectedExtras = null, HashSet<string>? installPaths = null,
+        IEnumerable<string>? configSources = null)
     {
         game = GamePaths.GameRoot(game);
         bool uninstall = mode == DeploymentMode.Uninstall;
@@ -124,6 +128,25 @@ public sealed class Deployment
             else if (scanExtras && Directory.Exists(path))
                 CollectExtras(path, blockingInstallPath: null, wholeFolder: selectedExtras == null);
         }
+        // During a selective apply, recheck just the DLLs that identified selected configs.
+        // A config can be selected independently of its DLL, like other optional extras.
+        var sources = configSources ?? changes.Where(c => c.State is FileState.Different or FileState.Remove
+                or FileState.RemoveModified or FileState.ExtraFile)
+            .Select(c => c.Path).Where(path => GamePaths.Under(path, "BepInEx/plugins") &&
+                path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
+        var configs = new HashSet<string>(GamePaths.Comparer);
+        foreach (var dll in sources.Distinct(GamePaths.Comparer).Order(GamePaths.Comparer).ToArray())
+        {
+            foreach (var plugin in InstalledPlugin.Read(game, dll))
+            {
+                var relative = $"BepInEx/config/{plugin.Id}.cfg";
+                if ((selectedExtras != null && !selectedExtras.Contains(relative)) ||
+                    release.Files.ContainsKey(relative) || release.Folders.Contains(relative) || !configs.Add(relative)) continue;
+                var path = GamePaths.Target(game, relative);
+                if (File.Exists(path) && !GamePaths.Comparer.Equals(path, release.Archive))
+                    AddExtraFile(relative, path, blockingInstallPath: null, plugin);
+            }
+        }
         return new(game, release, changes, matches, mode);
 
         bool CollectExtras(string directory, string? blockingInstallPath, bool wholeFolder = true)
@@ -155,12 +178,13 @@ public sealed class Deployment
             return containsLicense;
         }
 
-        void AddExtraFile(string relative, string path, string? blockingInstallPath)
+        void AddExtraFile(string relative, string path, string? blockingInstallPath, InstalledPlugin? plugin = null)
         {
             var info = new FileInfo(path);
             changes.Add(new(relative, FileState.ExtraFile, null)
             {
                 BlockingInstallPath = blockingInstallPath,
+                ConfigOwner = plugin,
                 ExtraStamp = (info.Length, info.LastWriteTimeUtc)
             });
         }
@@ -203,7 +227,9 @@ public sealed class Deployment
         if (!acquired) throw new IOException("Another operation is in progress for this SPT folder.");
         try
         {
-            var fresh = Compare(game, release, ArchiveMatches, Mode, selectedExtras, installPaths);
+            var configSources = selectedExtras == null ? null :
+                Changes.Where(c => c.ConfigOwner != null && selectedExtras.Contains(c.Path)).Select(c => c.ConfigOwner!.Dll);
+            var fresh = Compare(game, release, ArchiveMatches, Mode, selectedExtras, installPaths, configSources);
             var selected = Changes.Where(c => c.OptionalExtra
                     ? selectedExtras == null || selectedExtras.Contains(c.Path) || GamePaths.Parents(c.Path).Any(selectedExtras.Contains)
                     : installPaths == null || installPaths.Contains(c.BlockingInstallPath ?? c.Path))
