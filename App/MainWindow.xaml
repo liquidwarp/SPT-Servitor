@@ -3,142 +3,196 @@
     xmlns:core="using:Servitor.Core"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid x:Name="Shell" Padding="24" RowSpacing="12">
-        <Grid.Resources>
-            <Style x:Key="PreviewItem" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                <Setter Property="MinHeight" Value="30"/>
-            </Style>
-            <Style x:Key="ArchiveItem" TargetType="ListViewItem" BasedOn="{StaticResource PreviewItem}">
-                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-            </Style>
-            <DataTemplate x:Key="ArchiveTemplate" x:DataType="core:StoredArchive">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
-                    <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    <Page>
+        <Grid x:Name="Shell" Background="{ThemeResource ConsoleCanvas}" Padding="20,16" RowSpacing="10">
+            <Grid.Resources>
+                <Style x:Key="PreviewItem" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                    <Setter Property="MinHeight" Value="30"/>
+                </Style>
+                <Style x:Key="ArchiveItem" TargetType="ListViewItem" BasedOn="{StaticResource PreviewItem}">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                </Style>
+                <DataTemplate x:Key="ArchiveTemplate" x:DataType="core:StoredArchive">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
+                        <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Foreground="{ThemeResource ConsoleMuted}"/>
+                    </Grid>
+                </DataTemplate>
+                <DataTemplate x:Key="PreviewTemplate" x:DataType="local:PreviewRow">
+                    <CheckBox Content="{x:Bind Label, Mode=OneWay}" IsChecked="{x:Bind Selected, Mode=TwoWay}"
+                              IsEnabled="{x:Bind CanSelect}" MinHeight="30" Padding="8,0,0,0" VerticalContentAlignment="Center"
+                              AutomationProperties.AutomationId="{x:Bind Change.Path}"/>
+                </DataTemplate>
+            </Grid.Resources>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <VisualStateManager.VisualStateGroups>
+                <VisualStateGroup>
+                    <VisualState x:Name="Compact">
+                        <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="0"/></VisualState.StateTriggers>
+                        <VisualState.Setters>
+                            <Setter Target="Shell.Padding" Value="10"/>
+                            <Setter Target="AuditRight.Width" Value="0"/>
+                            <Setter Target="AuditBottom.Height" Value="*"/>
+                            <Setter Target="FindingsPanel.(Grid.Column)" Value="0"/>
+                            <Setter Target="FindingsPanel.(Grid.Row)" Value="1"/>
+                            <Setter Target="ArchiveFieldLabel.Visibility" Value="Collapsed"/>
+                            <Setter Target="FolderFieldLabel.Visibility" Value="Collapsed"/>
+                            <Setter Target="ArchivePath.(Grid.ColumnSpan)" Value="2"/>
+                            <Setter Target="ImportActions.(Grid.Row)" Value="2"/>
+                            <Setter Target="SecondaryActions.(Grid.Row)" Value="1"/>
+                            <Setter Target="SecondaryActions.(Grid.Column)" Value="0"/>
+                        </VisualState.Setters>
+                    </VisualState>
+                    <VisualState x:Name="Wide">
+                        <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="760"/></VisualState.StateTriggers>
+                    </VisualState>
+                </VisualStateGroup>
+            </VisualStateManager.VisualStateGroups>
+            <ScrollViewer x:Name="WorkspaceViewport" SizeChanged="SizeWorkspace">
+                <Grid RowDefinitions="Auto,Auto" RowSpacing="10" x:Name="WorkspaceLayout">
+                    <StackPanel x:Name="WorkspaceHeader" Spacing="10" SizeChanged="SizeWorkspace">
+                        <SelectorBar x:Name="ModeSelector" HorizontalAlignment="Left" AutomationProperties.Name="Archive operation">
+                            <SelectorBarItem x:Name="ArchivesMode" Text="Archives" AutomationProperties.Name="Archives mode"/>
+                            <SelectorBarItem x:Name="InstallMode" Text="Install" AutomationProperties.Name="Install mode"/>
+                            <SelectorBarItem x:Name="UninstallMode" Text="Uninstall" AutomationProperties.Name="Uninstall mode"/>
+                        </SelectorBar>
+
+                        <Grid Style="{StaticResource ConsolePanel}" Padding="12,8" RowSpacing="6" ColumnSpacing="8"
+                              RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="Auto,*,Auto">
+                            <TextBlock x:Name="FolderFieldLabel" Text="ROOT" Style="{StaticResource ConsoleLabel}"/>
+                            <TextBlock x:Name="GameLabel" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                       Foreground="{ThemeResource ConsoleText}" ToolTipService.ToolTip="{x:Bind GameLabel.Text, Mode=OneWay}"/>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                <Button x:Name="GameButton" Content="SPT folder" Click="ChooseGame"/>
+                                <Button x:Name="RefreshButton" Content="Refresh" Click="RefreshReport"/>
+                            </StackPanel>
+                            <TextBlock x:Name="ArchiveFieldLabel" Grid.Row="1" Text="SOURCE" Style="{StaticResource ConsoleLabel}"/>
+                            <TextBox x:Name="ArchivePath" Grid.Row="1" Grid.Column="1" AllowDrop="False" AutomationProperties.Name="Archive path"
+                                     PlaceholderText="Drop ZIP or 7z files here, or paste an archive path"/>
+                            <StackPanel x:Name="ImportActions" Grid.Row="1" Grid.Column="2" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                <Button x:Name="BrowseButton" Content="Browse…" Click="Browse"/>
+                                <Button x:Name="ImportButton" Content="Import archive" Click="Import" Style="{ThemeResource AccentButtonStyle}"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="BatchHeading" Style="{StaticResource PaneTitle}" TextWrapping="Wrap"
+                                       Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                            <ScrollViewer x:Name="BatchIssues" Visibility="Collapsed" MaxHeight="112">
+                                <TextBlock x:Name="IssueText" Foreground="{ThemeResource ConsoleWarning}" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>
+                            </ScrollViewer>
+                            <ScrollViewer x:Name="ArchiveNotice" Visibility="Collapsed" MaxHeight="128">
+                                <TextBlock x:Name="ArchiveMessage" Foreground="{ThemeResource ConsoleText}" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
+                            </ScrollViewer>
+                            <InfoBar x:Name="CleanupNotice" IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <Grid x:Name="WorkspaceBody" Grid.Row="1">
+                        <Grid x:Name="IdlePane" Style="{StaticResource ConsolePanel}">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Padding="16">
+                                <TextBlock Text="╔══════════════╗&#10;║ ────     ▪ ▪ ║&#10;╠══════════════╣&#10;║ ────     ▪ ▪ ║&#10;╚══════════════╝" FontFamily="Consolas" FontSize="17" LineHeight="17"
+                                           TextAlignment="Center" Foreground="{ThemeResource ConsoleAccent}" AutomationProperties.AccessibilityView="Raw"/>
+                                <TextBlock x:Name="IdleHint" Text="Select an SPT folder to open the archive workspace."
+                                           TextAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource ConsoleMuted}"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid x:Name="AuditPane" Visibility="Collapsed" ColumnSpacing="8" RowSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2*"/>
+                                <ColumnDefinition x:Name="AuditRight" Width="3*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition x:Name="AuditBottom" Height="0"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid Style="{StaticResource ConsolePanel}" RowDefinitions="Auto,*">
+                                <Grid Style="{StaticResource PanelHeader}" ColumnDefinitions="*,Auto">
+                                    <TextBlock Text="Stored archives" Style="{StaticResource PaneTitle}" TextTrimming="CharacterEllipsis"/>
+                                    <DropDownButton x:Name="AuditSelection" Grid.Column="1" Content="Selection">
+                                        <DropDownButton.Flyout>
+                                            <MenuFlyout>
+                                                <MenuFlyoutItem x:Name="ToggleAudit" Text="Select all" Click="ToggleAllAudit"/>
+                                                <MenuFlyoutItem x:Name="SelectInstalled" Text="Select installed" Click="SelectAuditStatus"/>
+                                                <MenuFlyoutItem Text="Select uninstalled" Click="SelectAuditStatus"/>
+                                            </MenuFlyout>
+                                        </DropDownButton.Flyout>
+                                    </DropDownButton>
+                                </Grid>
+                                <ListView x:Name="AuditArchives" Grid.Row="1" AutomationProperties.Name="Select stored archives"
+                                          SelectionMode="Multiple" SelectionChanged="AuditSelectionChanged"
+                                          ItemContainerStyle="{StaticResource ArchiveItem}" ItemTemplate="{StaticResource ArchiveTemplate}"/>
+                                <TextBlock x:Name="EmptyArchives" Grid.Row="1" Margin="12" Foreground="{ThemeResource ConsoleMuted}"
+                                           IsHitTestVisible="False" Text="No stored archives."/>
+                            </Grid>
+                            <Grid x:Name="FindingsPanel" Grid.Column="1" Style="{StaticResource ConsolePanel}" RowDefinitions="Auto,*">
+                                <Grid Style="{StaticResource PanelHeader}">
+                                    <TextBlock Text="Audit findings" Style="{StaticResource PaneTitle}"/>
+                                </Grid>
+                                <ListView x:Name="AuditFindings" Grid.Row="1" AutomationProperties.Name="Audit findings"
+                                          SelectionMode="None" ItemContainerStyle="{StaticResource PreviewItem}"/>
+                                <TextBlock x:Name="EmptyFindings" Grid.Row="1" Margin="12" Foreground="{ThemeResource ConsoleMuted}"
+                                           IsHitTestVisible="False" Text="No findings to display."/>
+                            </Grid>
+                            <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="AuditInstall" Content="Install" Click="ReviewAuditArchives"/>
+                                <Button x:Name="AuditUninstall" Content="Uninstall" Click="ReviewAuditArchives"/>
+                                <Button x:Name="AuditDelete" Content="Delete" Click="DeleteAuditArchives"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid x:Name="ReviewLists" Visibility="Collapsed" Style="{StaticResource ConsolePanel}">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition x:Name="CleanupHeight" Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Grid Style="{StaticResource PanelHeader}" ColumnDefinitions="*,Auto">
+                                <TextBlock x:Name="OperationHeading" Text="Installation" Style="{StaticResource PaneTitle}"/>
+                                <Button x:Name="ToggleInstall" Grid.Column="1" Click="ToggleAllInstall"/>
+                            </Grid>
+                            <ListView x:Name="Files" Grid.Row="1" AutomationProperties.Name="Copy preview" SelectionMode="None"
+                                      ItemContainerStyle="{StaticResource PreviewItem}" ItemTemplate="{StaticResource PreviewTemplate}"/>
+                            <Grid x:Name="CleanupHeading" Grid.Row="2" Style="{StaticResource PanelHeader}" BorderThickness="0,1"
+                                  ColumnDefinitions="*,Auto">
+                                <TextBlock Text="Optional cleanup" Style="{StaticResource PaneTitle}" Foreground="{ThemeResource ConsoleWarning}"/>
+                                <Button x:Name="ToggleCleanup" Grid.Column="1" Click="ToggleAllCleanup"/>
+                            </Grid>
+                            <ListView x:Name="Extras" Grid.Row="3" AutomationProperties.Name="Optional cleanup preview" SelectionMode="None"
+                                      ItemContainerStyle="{StaticResource PreviewItem}" ItemTemplate="{StaticResource PreviewTemplate}"/>
+                        </Grid>
+                    </Grid>
                 </Grid>
-            </DataTemplate>
-            <DataTemplate x:Key="PreviewTemplate" x:DataType="local:PreviewRow">
-                <CheckBox Content="{x:Bind Label, Mode=OneWay}" IsChecked="{x:Bind Selected, Mode=TwoWay}"
-                          IsEnabled="{x:Bind CanSelect}" MinHeight="30" Padding="8,0,0,0" VerticalContentAlignment="Center"
-                          AutomationProperties.AutomationId="{x:Bind Change.Path}"/>
-            </DataTemplate>
-        </Grid.Resources>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-        <StackPanel Spacing="4">
-            <TextBlock Text="Servitor" Style="{ThemeResource TitleTextBlockStyle}"/>
-            <SelectorBar x:Name="ModeSelector" AutomationProperties.Name="Archive operation">
-                <SelectorBarItem x:Name="ArchivesMode" Text="Archives" AutomationProperties.Name="Archives mode"/>
-                <SelectorBarItem x:Name="InstallMode" Text="Install" AutomationProperties.Name="Install mode"/>
-                <SelectorBarItem x:Name="UninstallMode" Text="Uninstall" AutomationProperties.Name="Uninstall mode"/>
-            </SelectorBar>
-        </StackPanel>
-        <Grid Grid.Row="1" ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <Button x:Name="GameButton" Content="SPT folder" Click="ChooseGame"/>
-            <TextBlock x:Name="GameLabel" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-            <Button x:Name="RefreshButton" Grid.Column="2" Content="Refresh" Click="RefreshReport"/>
-        </Grid>
-        <Grid Grid.Row="2" ColumnSpacing="8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <TextBox x:Name="ArchivePath" AllowDrop="False" AutomationProperties.Name="Archive path"
-                     PlaceholderText="Drop ZIP or 7z files here, or paste an archive path"/>
-            <Button x:Name="BrowseButton" Grid.Column="1" Content="Browse…" Click="Browse"/>
-            <Button x:Name="ImportButton" Grid.Column="2" Content="Import archive" Click="Import"/>
-        </Grid>
-        <StackPanel Grid.Row="3" Spacing="8">
-            <TextBlock x:Name="BatchHeading" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap"
-                       Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
-            <TextBlock x:Name="Status" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
-            <ScrollViewer x:Name="BatchIssues" Visibility="Collapsed" MaxHeight="112">
-                <TextBlock x:Name="IssueText" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>
             </ScrollViewer>
-            <ScrollViewer x:Name="ArchiveNotice" Visibility="Collapsed" MaxHeight="128">
-                <TextBlock x:Name="ArchiveMessage" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
-            </ScrollViewer>
-            <InfoBar x:Name="CleanupNotice" IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite"/>
-        </StackPanel>
-        <Grid x:Name="AuditPane" Grid.Row="4" Visibility="Collapsed" ColumnSpacing="24" RowSpacing="8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="2*"/>
-                <ColumnDefinition Width="3*"/>
-            </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <TextBlock Text="Stored archives" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
-                <DropDownButton x:Name="AuditSelection" Content="Selection">
-                    <DropDownButton.Flyout>
-                        <MenuFlyout>
-                            <MenuFlyoutItem x:Name="ToggleAudit" Text="Select all" Click="ToggleAllAudit"/>
-                            <MenuFlyoutItem x:Name="SelectInstalled" Text="Select installed" Click="SelectAuditStatus"/>
-                            <MenuFlyoutItem Text="Select uninstalled" Click="SelectAuditStatus"/>
-                        </MenuFlyout>
-                    </DropDownButton.Flyout>
-                </DropDownButton>
-            </StackPanel>
-            <ListView x:Name="AuditArchives" Grid.Row="1" AutomationProperties.Name="Select stored archives"
-                      SelectionMode="Multiple" SelectionChanged="AuditSelectionChanged"
-                      ItemContainerStyle="{StaticResource ArchiveItem}" ItemTemplate="{StaticResource ArchiveTemplate}"/>
-            <TextBlock Grid.Column="1" Text="Audit findings" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
-            <ListView x:Name="AuditFindings" Grid.Column="1" Grid.Row="1" AutomationProperties.Name="Audit findings"
-                      SelectionMode="None" ItemContainerStyle="{StaticResource PreviewItem}"/>
-            <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8">
-                <Button x:Name="AuditInstall" Content="Install" Click="ReviewAuditArchives"/>
-                <Button x:Name="AuditUninstall" Content="Uninstall" Click="ReviewAuditArchives"/>
-                <Button x:Name="AuditDelete" Content="Delete" Click="DeleteAuditArchives"/>
-            </StackPanel>
+            <Grid x:Name="Actions" Grid.Row="1" RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*" ColumnSpacing="8" Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="InstallButton" Click="Install" Style="{ThemeResource AccentButtonStyle}"/>
+                    <Button x:Name="SkipMatchingButton" Content="Skip" Click="Skip" Style="{ThemeResource AccentButtonStyle}"/>
+                    <Button x:Name="SkipButton" Content="Skip" Click="Skip" Visibility="Collapsed"/>
+                </StackPanel>
+                <StackPanel x:Name="SecondaryActions" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="SkipConsecutiveButton" Content="Skip consecutive matches" Click="SkipConsecutive"
+                            ToolTipService.ToolTip="Stop at the next archive that differs from the installation."/>
+                    <Button x:Name="CancelButton" Content="Cancel" Click="Cancel"/>
+                </StackPanel>
+            </Grid>
+            <Grid Grid.Row="2" ColumnDefinitions="Auto,*" ColumnSpacing="12" Background="{ThemeResource ConsoleHeader}"
+                  Padding="12,7" BorderBrush="{ThemeResource ConsoleAccent}" BorderThickness="3,0,0,0">
+                <TextBlock Text="OUTPUT" Style="{StaticResource ConsoleLabel}"/>
+                <TextBlock Grid.Column="1" Text="Ready." Foreground="{ThemeResource ConsoleText}" VerticalAlignment="Center"
+                           Visibility="{x:Bind local:MainWindow.WhenEmpty(Status.Text.Length), Mode=OneWay}"/>
+                <TextBlock x:Name="Status" Grid.Column="1" Foreground="{ThemeResource ConsoleText}"
+                           AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            </Grid>
         </Grid>
-        <Grid x:Name="ReviewLists" Grid.Row="4" Visibility="Collapsed">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition x:Name="CleanupHeight" Height="*"/>
-            </Grid.RowDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <TextBlock x:Name="OperationHeading" Text="Installation" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
-                <Button x:Name="ToggleInstall" Click="ToggleAllInstall"/>
-            </StackPanel>
-            <ListView x:Name="Files" Grid.Row="1" AutomationProperties.Name="Copy preview" SelectionMode="None"
-                      ItemContainerStyle="{StaticResource PreviewItem}" ItemTemplate="{StaticResource PreviewTemplate}"/>
-            <StackPanel x:Name="CleanupHeading" Grid.Row="2" Orientation="Horizontal" Spacing="12">
-                <TextBlock Text="Optional cleanup" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
-                <Button x:Name="ToggleCleanup" Click="ToggleAllCleanup"/>
-            </StackPanel>
-            <ListView x:Name="Extras" Grid.Row="3" AutomationProperties.Name="Optional cleanup preview" SelectionMode="None"
-                      ItemContainerStyle="{StaticResource PreviewItem}" ItemTemplate="{StaticResource PreviewTemplate}"/>
-        </Grid>
-        <StackPanel x:Name="Actions" Grid.Row="5" Spacing="8" Visibility="Collapsed">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button x:Name="InstallButton" Click="Install" Style="{ThemeResource AccentButtonStyle}"/>
-                <Button x:Name="SkipMatchingButton" Content="Skip" Click="Skip" Style="{ThemeResource AccentButtonStyle}"/>
-                <Button x:Name="SkipButton" Content="Skip" Click="Skip" Visibility="Collapsed"/>
-                <Button x:Name="SkipConsecutiveButton" Content="Skip consecutive matches" Click="SkipConsecutive"
-                        ToolTipService.ToolTip="Stop at the next archive that differs from the installation."/>
-                <Button x:Name="CancelButton" Content="Cancel" Click="Cancel"/>
-            </StackPanel>
-        </StackPanel>
-    </Grid>
+    </Page>
 </Window>

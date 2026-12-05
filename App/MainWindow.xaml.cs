@@ -25,6 +25,8 @@ public sealed partial class MainWindow : Window
     private bool updatingSelection;
     private ImportBatch? batch;
 
+    private static Visibility WhenEmpty(int count) => count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
     private sealed class ImportBatch(int selected, DeploymentMode mode, List<ImportedArchive> archives, List<string> issues)
     {
         public int Selected { get; } = selected;
@@ -40,6 +42,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        AppWindow.TitleBar.PreferredTheme = TitleBarTheme.Dark;
         ModeSelector.SelectedItem = ArchivesMode;
         ModeSelector.SelectionChanged += ChangeMode;
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Servitor.ico"));
@@ -52,7 +55,7 @@ public sealed partial class MainWindow : Window
         };
         var folder = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault()
             ?? Path.GetDirectoryName(Environment.ProcessPath!)!;
-        GameLabel.Text = "Choose the SPT folder.";
+        GameLabel.Text = "No folder selected";
         ArchivePath.TextChanging += (_, _) =>
         {
             if (!busy && batch == null && !ShowingReport) ClearReview("");
@@ -69,10 +72,18 @@ public sealed partial class MainWindow : Window
         catch (FileNotFoundException error)
         {
             GameLabel.Text = error.Message;
+            IdleHint.Text = "7-Zip is required to open the archive workspace.";
             GameButton.IsEnabled = false;
             return;
         }
         if (GamePaths.IsGameFolder(folder)) _ = Run(() => OpenGame(folder));
+    }
+
+    private void SizeWorkspace(object sender, SizeChangedEventArgs args)
+    {
+        // Keep both review lists usable when wrapped notices fill a short window.
+        WorkspaceBody.Height = Math.Max(300,
+            WorkspaceViewport.ActualHeight - WorkspaceHeader.ActualHeight - WorkspaceLayout.RowSpacing);
     }
 
     private async Task Run(Func<Task> action)
@@ -101,6 +112,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateButtons()
     {
+        IdleHint.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
         GameButton.IsEnabled = !busy && batch == null;
         ModeSelector.IsEnabled = GameButton.IsEnabled;
         Files.IsEnabled = Extras.IsEnabled = ToggleCleanup.IsEnabled = !busy;
@@ -132,6 +144,7 @@ public sealed partial class MainWindow : Window
         extraRows = [];
         ReviewLists.Visibility = Visibility.Collapsed;
         AuditPane.Visibility = Visibility.Collapsed;
+        IdlePane.Visibility = Visibility.Visible;
         ArchiveNotice.Visibility = Visibility.Collapsed;
         CleanupNotice.IsOpen = false;
         BatchHeading.Visibility = BatchIssues.Visibility = Visibility.Collapsed;
@@ -152,6 +165,7 @@ public sealed partial class MainWindow : Window
         library = await Task.Run(() => new ArchiveLibrary(game));
         cachedReport = null;
         GameLabel.Text = library.Game;
+        IdleHint.Text = "Drop or browse for an archive to review.";
         if (ShowingReport)
         {
             await ShowReport();
@@ -264,6 +278,9 @@ public sealed partial class MainWindow : Window
             BatchIssues.Visibility = Visibility.Visible;
         }
         ShowIssues(report.Issues);
+        EmptyArchives.Visibility = WhenEmpty(AuditArchives.Items.Count);
+        EmptyFindings.Visibility = WhenEmpty(AuditFindings.Items.Count);
+        IdlePane.Visibility = Visibility.Collapsed;
         AuditPane.Visibility = Visibility.Visible;
     }
 
@@ -447,6 +464,7 @@ public sealed partial class MainWindow : Window
         Extras.ItemsSource = extraRows;
         CleanupHeading.Visibility = Extras.Visibility = extraRows.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         CleanupHeight.Height = extraRows.Length > 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        IdlePane.Visibility = Visibility.Collapsed;
         ReviewLists.Visibility = Visibility.Visible;
         UpdateSelectionButtons();
     }
