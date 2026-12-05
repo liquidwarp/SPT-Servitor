@@ -1,0 +1,265 @@
+using Servitor.Core;
+using Xunit;
+
+namespace Servitor.Tests;
+
+public sealed class LifecycleTests
+{
+    [Fact]
+    public void CopyPreviewPreservesRootFilesAndArbitraryNestedPaths()
+    {
+        using var w = new Workspace();
+        var payload = new Dictionary<string, byte[]> {
+            ["root.ini"] = [1], ["README.md"] = [2], ["BepInEx/config/BepInEx.cfg"] = [3],
+            ["Extras/BepInEx/plugins/Example.dll"] = [4], ["SPT_Runtime/user/profiles/example.json"] = [5]
+        };
+        var other = w.Write("Extras/local.txt", "local");
+        var sibling = w.Write("SPT_Runtime/user/profiles/player.json", "player");
+        var archive = w.Zip(payload);
+        var review = w.Review(archive);
+        foreach (var path in payload.Keys)
+            Assert.Contains(review.Changes, c => c.PreviewText(false) == $"Copy → {path}");
+        review.Apply(cleanup: true);
+        Assert.Equal(InstallState.Matching, w.Review(archive).State);
+        foreach (var (path, content) in payload)
+            Assert.Equal(content, File.ReadAllBytes(Path.Combine(w.Game, path)));
+        Assert.True(File.Exists(other));
+        Assert.True(File.Exists(sibling));
+        var singleFolder = w.Zip(new Dictionary<string, byte[]> { ["Tool/bin/app.exe"] = [1] });
+        w.Review(singleFolder).Apply();
+        Assert.True(File.Exists(Path.Combine(w.Game, "Tool/bin/app.exe")));
+    }
+
+    [Fact]
+    public void NewMatchingAndSameSizeEditNeedOnlyTheIncomingArchive()
+    {
+        using var w = new Workspace();
+        var source = w.Zip(w.Payload());
+        Assert.Equal(InstallState.New, w.Review(source).State);
+        Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+        w.Review(source).Apply();
+        var client = Path.Combine(w.Game, Workspace.Client);
+        File.SetLastWriteTimeUtc(client, DateTime.UtcNow.AddDays(-1));
+        var originalTime = File.GetLastWriteTimeUtc(client);
+        var exact = w.Review(source);
+        Assert.Equal(InstallState.Matching, exact.State);
+        exact.Apply();
+        Assert.Equal(originalTime, File.GetLastWriteTimeUtc(client));
+        File.WriteAllBytes(client, [8, 9]);
+        File.SetLastWriteTimeUtc(client, originalTime);
+        var partial = w.Review(source);
+        Assert.Equal(InstallState.Partial, partial.State);
+        Assert.Contains(partial.Changes, c => c.Path == Workspace.Client && c.State == FileState.Different);
+        using (File.Open(Path.Combine(w.Game, Workspace.Server), FileMode.Open, FileAccess.Read, FileShare.Read))
+            partial.Apply();
+        Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(client));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(w.Game, "Servitor/staging")));
+    }
+
+    [Fact]
+    public void RenameWithoutAnySharedFilePathsOffersScopedOptionalCleanup()
+    {
+        using var w = new Workspace();
+        var extra = w.Write("BepInEx/plugins/Fixture/v1/old.dll", "old");
+        var other = w.Write("BepInEx/plugins/Other/old.dll", "other");
+        var loose = w.Write("BepInEx/plugins/loose.dll", "loose");
+        var config = w.Write("BepInEx/config/player.cfg", "config");
+        var source = w.Zip(new Dictionary<string, byte[]> {
+            ["BepInEx/plugins/Fixture/v2/new.dll"] = [1], ["BepInEx/config/new.cfg"] = [2]
+        });
+        using var locked = File.Open(other, FileMode.Open, FileAccess.Read, FileShare.None);
+        var review = w.Review(source);
+        Assert.Equal(InstallState.Partial, review.State);
+        Assert.Equal(2, review.Changes.Count(c => c.Extra));
+        review.Apply();
+        Assert.True(File.Exists(extra));
+        var stillExtra = w.Review(source);
+        Assert.Equal(InstallState.Partial, stillExtra.State);
+        Assert.All(stillExtra.Changes.Where(c => !c.Extra), c => Assert.Equal(FileState.Matching, c.State));
+        stillExtra.Apply(cleanup: true);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(extra)));
+        Assert.All(new[] { other, loose, config }, p => Assert.True(File.Exists(p)));
+        Assert.Equal(InstallState.Matching, w.Review(source).State);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FileAndDirectoryTransitionsRequireCleanup(bool fileToDirectory)
+    {
+        using var w = new Workspace();
+        const string parent = "BepInEx/plugins/Fixture/asset";
+        const string child = parent + "/nested/data";
+        var old = w.Write(fileToDirectory ? parent : child, "old");
+        var target = fileToDirectory ? child : parent;
+        var source = w.Zip(new Dictionary<string, byte[]> { [target] = [7] });
+        var preset = w.Write("BepInEx/plugins/Fixture/player-presets.json", "keep");
+        var review = w.Review(source);
+        Assert.True(review.RequiresCleanup);
+        Assert.Contains(review.Changes, c => c.Path == parent && c.RequiredRemoval);
+        Assert.Contains(review.Changes, c => c.Path.EndsWith("player-presets.json") && c.Extra && !c.RequiredRemoval);
+        Assert.Throws<IOException>(() => review.Apply());
+        Assert.True(File.Exists(old));
+        review.Apply(cleanup: false, replaceConflicts: true);
+        Assert.Equal(new byte[] { 7 }, File.ReadAllBytes(Path.Combine(w.Game, target)));
+        Assert.Equal("keep", File.ReadAllText(preset));
+    }
+
+    [Fact]
+    public void LockedAndChangingExtrasCanBeKept()
+    {
+        using var w = new Workspace();
+        var log = w.Write("BepInEx/plugins/Fixture/debug.log", "old log");
+        var archive = w.Zip(w.Payload());
+        using var locked = File.Open(log, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var review = w.Review(archive);
+        Assert.Contains(review.Changes, c => c.Extra && c.Path.EndsWith("debug.log"));
+        locked.SetLength(99);
+        locked.Flush();
+        var newPreset = w.Write(Workspace.Preset, "keep");
+        Assert.Throws<IOException>(() => review.Apply(cleanup: true));
+        review.Apply();
+        Assert.True(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+        Assert.Equal("keep", File.ReadAllText(newPreset));
+        Assert.Equal(99, locked.Length);
+    }
+
+    [Fact]
+    public void SelectedFolderRemovesOnlyReviewedContents()
+    {
+        using var w = new Workspace();
+        const string folder = "BepInEx/plugins/Fixture/old";
+        var old = w.Write(folder + "/nested/file", "old");
+        var kept = w.Write(folder + "-presets/local.json", "keep");
+        var review = w.Review(w.Zip(w.Payload()));
+        var late = w.Write(folder + "/new.txt", "new");
+        Assert.Throws<IOException>(() => review.Apply([folder]));
+        Assert.True(File.Exists(old));
+        Assert.True(File.Exists(late));
+        Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+        File.Delete(late);
+        File.WriteAllText(kept, "updated");
+        review.Apply([folder]);
+        Assert.False(Directory.Exists(Path.Combine(w.Game, folder)));
+        Assert.Equal("updated", File.ReadAllText(kept));
+    }
+
+    [Fact]
+    public void SelectedFileKeepsItsParentAndSiblings()
+    {
+        using var w = new Workspace();
+        const string path = "BepInEx/plugins/Fixture/extras/old.dll";
+        var old = w.Write(path, "old");
+        var preset = w.Write("BepInEx/plugins/Fixture/extras/player.json", "keep");
+        var review = w.Review(w.Zip(w.Payload()));
+        File.WriteAllText(old, "changed");
+        Assert.Throws<IOException>(() => review.Apply([path]));
+        Assert.True(File.Exists(old));
+        Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+        w.Review(w.Zip(w.Payload())).Apply([path]);
+        Assert.False(File.Exists(old));
+        Assert.Equal("keep", File.ReadAllText(preset));
+    }
+
+    [Fact]
+    public void OptionalCleanupRefusesAChangedExtra()
+    {
+        using var w = new Workspace();
+        var extra = w.Write(Workspace.Preset, "before");
+        var review = w.Review(w.Zip(w.Payload()));
+        File.WriteAllText(extra, "new settings");
+        Assert.Throws<IOException>(() => review.Apply(cleanup: true));
+        Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+        Assert.Equal("new settings", File.ReadAllText(extra));
+        review.Apply();
+    }
+
+    [Fact]
+    public void ReadOnlyExtraReportsTheOriginalPathAndCanBeRetried()
+    {
+        using var w = new Workspace();
+        var extra = new FileInfo(w.Write(Workspace.Preset, "keep"));
+        extra.IsReadOnly = true;
+        try
+        {
+            var archive = w.Zip(w.Payload());
+            var review = w.Review(archive);
+            var error = Assert.Throws<UnauthorizedAccessException>(() => review.Apply(cleanup: true));
+            Assert.Contains(extra.Name, error.Message);
+            Assert.Equal("keep", File.ReadAllText(extra.FullName));
+            Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+            extra.IsReadOnly = false;
+            review.Apply(cleanup: true);
+            Assert.False(File.Exists(extra.FullName));
+        }
+        finally { if (File.Exists(extra.FullName)) extra.IsReadOnly = false; }
+    }
+
+    [Theory]
+    [InlineData("spt")]
+    [InlineData("SPTushonka")]
+    public void PatchInStockPluginFolderPreservesStockSiblings(string folder)
+    {
+        using var w = new Workspace();
+        string root = $"BepInEx/plugins/{folder}";
+        string target = $"{root}/module.dll";
+        var stock = w.Write($"{root}/core.dll", "stock");
+        w.Write(target, "old");
+        w.Write("BepInEx/plugins/Fixture/old.dll", "old");
+        var review = w.Review(w.Zip(new Dictionary<string, byte[]> { [target] = [7], [Workspace.Client] = [8] }));
+        Assert.DoesNotContain(review.Changes, c => c.Path == $"{root}/core.dll");
+        review.Apply(cleanup: true);
+        Assert.Equal("stock", File.ReadAllText(stock));
+        Assert.Equal(new byte[] { 7 }, File.ReadAllBytes(Path.Combine(w.Game, target)));
+        Assert.False(File.Exists(Path.Combine(w.Game, "BepInEx/plugins/Fixture/old.dll")));
+    }
+
+    [Fact]
+    public void RevalidatesDiskAndArchiveBeforeMutating()
+    {
+        using var w = new Workspace();
+        var source = w.Zip(w.Payload());
+        var stale = w.Review(source);
+        w.Write(Workspace.Server, "local");
+        Assert.Throws<IOException>(() => stale.Apply());
+        var fresh = w.Review(source);
+        File.Copy(w.Zip(w.Payload(true)), source, true);
+        Assert.Throws<IOException>(() => fresh.Apply());
+        Assert.Equal("local", File.ReadAllText(Path.Combine(w.Game, Workspace.Server)));
+        Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+    }
+
+    [Fact]
+    public void FailedUpdateRollsBackCleanupAndWrites()
+    {
+        using var w = new Workspace();
+        var previousBackup = w.Write("Servitor/staging/previous/backups/local.txt", "saved");
+        var old = w.Zip(w.Payload());
+        w.Review(old).Apply();
+        var next = w.Zip(w.Payload(true));
+        var plan = w.Review(next);
+        using (File.Open(Path.Combine(w.Game, Workspace.Server), FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.True(Record.Exception(() => plan.Apply(cleanup: true)) is IOException or UnauthorizedAccessException);
+        Assert.Equal(InstallState.Matching, w.Review(old).State);
+        var stagingRoot = Path.Combine(w.Game, "Servitor/staging");
+        Assert.Equal("previous", Path.GetFileName(Assert.Single(Directory.GetFileSystemEntries(stagingRoot))));
+        plan.Apply(cleanup: true);
+        Assert.Equal(InstallState.Matching, w.Review(next).State);
+        Assert.Equal("saved", File.ReadAllText(previousBackup));
+    }
+
+    [Theory]
+    [InlineData("BepInEx/plugins")]
+    [InlineData("Servitor")]
+    public void PreventsTargetEscapeThroughJunction(string linkedFolder)
+    {
+        using var w = new Workspace();
+        var source = w.Zip(w.Payload());
+        var plan = w.Review(source);
+        var junction = Path.GetFullPath(linkedFolder, w.Game);
+        Workspace.Run("cmd", "/d", "/c", "mklink", "/J", junction, w.Downloads);
+        try { Assert.Throws<IOException>(() => plan.Apply()); }
+        finally { Directory.Delete(junction); }
+        Assert.Equal(source, Assert.Single(Directory.GetFiles(w.Downloads)));
+    }
+}

@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <NoWarn Condition="'$(ServitorLocalBuild)' == 'true'">$(NoWarn);NU1900</NoWarn>
+  </PropertyGroup>
+</Project>

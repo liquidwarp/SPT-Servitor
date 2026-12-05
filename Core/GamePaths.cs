@@ -1,0 +1,87 @@
+using System.Text.RegularExpressions;
+
+namespace Servitor.Core;
+
+public static class GamePaths
+{
+    internal static readonly StringComparer Comparer = StringComparer.OrdinalIgnoreCase;
+    internal static readonly string[] ModRoots =
+        ["BepInEx/plugins", "BepInEx/patchers", "BepInEx/config", "BepInEx/scripts", "SPT_Runtime/user/mods"];
+
+    internal static bool Under(string path, string root) =>
+        path.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase);
+
+    internal static IEnumerable<string> Parents(string path)
+    {
+        for (int slash = path.LastIndexOf('/'); slash > 0; slash = path.LastIndexOf('/', slash - 1))
+            yield return path[..slash];
+    }
+
+    internal static bool InStockPluginFolder(string path) =>
+        Comparer.Equals(path, "BepInEx/plugins/spt") || Under(path, "BepInEx/plugins/spt") ||
+        Comparer.Equals(path, "BepInEx/plugins/sptushonka") || Under(path, "BepInEx/plugins/sptushonka");
+
+    internal static bool IsModFolder(string path)
+    {
+        int slash = path.LastIndexOf('/');
+        return slash >= 0 && ModRoots.Contains(path[..slash], Comparer);
+    }
+
+    internal static bool InsideModFolder(string path) =>
+        ModRoots.Any(root => Under(path, root) && path.IndexOf('/', root.Length + 1) >= 0);
+
+    internal static string Validate(string name)
+    {
+        var normalized = name.Replace('\\', '/');
+        foreach (var part in normalized.Split('/'))
+        {
+            if (part.Length == 0 || part.EndsWith('.') || part.EndsWith(' ') ||
+                part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                Regex.IsMatch(part, @"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(\.|$)", RegexOptions.IgnoreCase))
+                throw new InvalidDataException($"Invalid Windows path: {name}");
+        }
+        return normalized;
+    }
+
+    internal static string Root(string path)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (!Directory.Exists(full)) throw new DirectoryNotFoundException(full);
+        CheckLinks(full);
+        return full;
+    }
+
+    public static bool IsGameFolder(string path) =>
+        File.Exists(Path.Combine(path, "EscapeFromTarkov.exe")) && Directory.Exists(Path.Combine(path, "BepInEx"));
+
+    public static string GameRoot(string path)
+    {
+        var game = Root(path);
+        if (!IsGameFolder(game))
+            throw new InvalidDataException("Select an SPT folder containing EscapeFromTarkov.exe and BepInEx.");
+        return game;
+    }
+
+    internal static void CheckLinks(string path)
+    {
+        for (string? current = path; current != null; current = Path.GetDirectoryName(current))
+        {
+            try
+            {
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException($"Linked paths are unsupported: {current}");
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+    }
+
+    internal static string Target(string root, string relative)
+    {
+        Validate(relative);
+        var path = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+        CheckLinks(path);
+        return path;
+    }
+
+}
