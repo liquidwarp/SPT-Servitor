@@ -3,7 +3,8 @@ param(
     [switch]$Test,
     [ValidateSet('Debug','Release')][string]$Configuration = 'Release',
     [switch]$Install,
-    [string]$InstallPath = 'D:\SPT\5.0 BE 48982-0208cf7-20261203'
+    [string]$InstallPath = 'D:\SPT\5.0 BE 48982-0208cf7-20261203',
+    [switch]$PackageRelease
 )
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
@@ -26,6 +27,17 @@ try {
         Write-Host 'WinUI desktop suite'
         dotnet test Tests/Servitor.Tests.csproj -c $Configuration --no-build --filter 'Category=Desktop' --environment "SERVITOR_APP=$appExe"
         if ($LASTEXITCODE) { throw 'WinUI desktop suite failed.' }
+    }
+    if ($PackageRelease) {
+        $version = (Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion.Split('+')[0]
+        $releaseDir = [IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot 'releases')).FullName
+        $archive = Join-Path $releaseDir "Servitor-$version.zip"
+        $staging = Join-Path $releaseDir ('.Servitor-' + [guid]::NewGuid().ToString('N') + '.zip')
+        try {
+            Compress-Archive -LiteralPath $appExe -DestinationPath $staging
+            [IO.File]::Move($staging, $archive, $true)
+        } finally { [IO.File]::Delete($staging) }
+        Write-Host "Packaged $archive"
     }
     if ($Install) {
         $destination = Join-Path $installRoot 'Servitor.exe'
