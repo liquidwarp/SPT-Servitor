@@ -21,10 +21,20 @@ function Named($root, [string]$name) {
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, $name)
     $root.FindFirst($scope, $condition)
 }
-function ExtraToggle([string]$path) {
+function RowCheckBox([string]$path) {
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty, $path)
-    $box = Wait-For $path { $window.FindFirst($scope, $condition) }
-    $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    Wait-For $path { $window.FindFirst($scope, $condition) }
+}
+function RowToggle([string]$path) {
+    (RowCheckBox $path).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+}
+function Toggle-List([string]$id, [string]$expectedLabel) {
+    $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+    $control = Wait-For "$id ($expectedLabel)" {
+        $button = $window.FindFirst($scope, $condition)
+        if ($button -and $button.Current.IsEnabled -and $button.Current.Name -eq $expectedLabel) { $button }
+    }
+    $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 function Find-PreviewRow([string]$name) {
     $list = Wait-For 'copy preview' { Named $window 'Copy preview' }
@@ -100,10 +110,26 @@ function Test-Batch {
     Invoke-Control $window 'Skip'
     Invoke-Control $window 'Finish review'
     $null = Wait-For 'batch summary' { Named $window ("3 of 4 archives imported" + $separator + "1 installed" + $separator + "1 skipped" + $separator + "1 left for later") }
-    if ($window.FindFirst($scope, $issue).Current.Name -notlike 'Damaged.zip*') { throw 'The summary did not identify the failed archive.' }
+    $null = Wait-For 'damaged archive in summary' { $window.FindFirst($scope, $issue).Current.Name -like 'Damaged.zip*' }
     if ([IO.File]::ReadAllBytes((Join-Path $Game 'batch.ini'))[0] -ne 1) { throw 'Skipping changed the installed file.' }
 
     $installed = Join-Path $Game 'batch.ini'
+    $copies = @('Match 1.zip', 'Match 2.zip', 'Match 3.zip', 'Tail 1.zip', 'Tail 2.zip')
+    foreach ($name in $copies) {
+        Copy-Item -LiteralPath (Join-Path $downloads 'Batch A.zip') -Destination (Join-Path $downloads $name)
+    }
+    Copy-Item -LiteralPath (Join-Path $downloads 'Batch B.zip') -Destination (Join-Path $downloads 'Mismatch.zip')
+    Select-Archives (($copies + 'Mismatch.zip') | ForEach-Object { Join-Path $downloads $_ })
+    Invoke-Control $window 'Skip'
+    $null = Wait-For 'single skip advances one match' { Named $window ("Archive 2 of 6" + $separator + 'Match 2.zip') }
+    Invoke-Control $window 'Skip consecutive matches'
+    $null = Wait-For 'bulk skip stops at the first difference' { Named $window ("Archive 4 of 6" + $separator + 'Mismatch.zip') }
+    Invoke-Control $window 'Skip'
+    $null = Wait-For 'later matches require a new choice' { Named $window ("Archive 5 of 6" + $separator + 'Tail 1.zip') }
+    Invoke-Control $window 'Skip consecutive matches'
+    $null = Wait-For 'matching run finishes the batch' { Named $window ("6 of 6 archives imported" + $separator + "0 installed" + $separator + "6 skipped") }
+    if ([IO.File]::ReadAllBytes($installed)[0] -ne 1) { throw 'Skipping matching archives changed the installation.' }
+
     [IO.File]::WriteAllText($installed, 'local edit')
     Select-Archives (@('Batch A.zip', 'Batch B.zip', 'Blocked.zip') | ForEach-Object { Join-Path $downloads $_ })
     $null = Wait-For 'second batch preview' { Named $window ("Archive 1 of 3" + $separator + 'Batch A.zip') }
@@ -147,18 +173,34 @@ try {
         $null = Wait-For 'possible update notice' { Named $window 'This archive may be an update of previous.zip. Of the shared files, 1 changed and 0 stayed the same.' }
     }
     $null = Wait-For 'new copy operation' { Named $window ('Copy ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
+    if (Named $window ('Create folder ' + [char]0x2192 + ' BepInEx/config/')) { throw 'The copy preview shows a folder creation.' }
     Invoke-Control $window 'Cancel'
     $client = Join-Path $Game 'BepInEx/plugins/Fixture/Client.dll'
     if (Test-Path -LiteralPath $client) { throw 'Cancel installed a file.' }
     Import-Archive
+    (RowToggle 'BepInEx/plugins/Fixture/Client.dll').Toggle()
     Invoke-Control $window 'Install'
     $complete = 'Installed ' + [IO.Path]::GetFileName($Source) + '.'
     $null = Wait-For 'installation completed' { Named $window $complete }
+    if (Test-Path -LiteralPath $client) { throw 'Install copied an unchecked file.' }
+    if (!(Test-Path -LiteralPath (Join-Path $Game 'SPT_Runtime/user/mods/Fixture/Server.dll'))) { throw 'Install skipped a checked file.' }
+    Import-Archive
+    $matching = RowCheckBox 'SPT_Runtime/user/mods/Fixture/Server.dll'
+    $matchingToggle = $matching.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ($matching.Current.IsEnabled -or $matchingToggle.Current.ToggleState -ne 'Off') { throw 'An identical file must be disabled and unchecked.' }
+    Toggle-List 'ToggleInstall' 'Deselect all'
+    $manual = RowCheckBox 'BepInEx/plugins/Fixture/Client.dll'
+    $null = Wait-For 'manually skipped client file' { $manual.Current.Name -eq ('Skip ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
+    if (!$manual.Current.IsEnabled) { throw 'A manually skipped file must remain selectable.' }
+    Toggle-List 'ToggleInstall' 'Select all'
+    $null = Wait-For 'client file selected again' { $manual.Current.Name -eq ('Copy ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
+    if ($matchingToggle.Current.ToggleState -ne 'Off') { throw 'Select all checked an identical file.' }
+    Invoke-Control $window 'Install'
+    $null = Wait-For 'remaining file installed' { Named $window $complete }
     Import-Archive
     $null = Wait-For 'matching file skipped' { Named $window ('Skip ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
-    $install = Wait-For 'install button' { Named $window 'Install' }
-    if ($install.Current.IsEnabled) { throw 'Install is enabled when all files match.' }
-    Invoke-Control $window 'Cancel'
+    Invoke-Control $window 'Skip'
+    $null = Wait-For 'single matching review dismissed' { !(Named $window 'Copy preview') }
     [IO.File]::WriteAllText($client, 'different')
     $extra = Join-Path $Game 'BepInEx/plugins/Fixture/old.dll'
     [IO.File]::WriteAllText($extra, 'old')
@@ -169,23 +211,32 @@ try {
     Import-Archive
     $null = Wait-For 'cleanup counts shown before selection' { Named $window 'Found 2 extra files and 1 extra folder' }
     $null = Find-PreviewRow ('Overwrite ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll')
-    $fileToggle = ExtraToggle 'BepInEx/plugins/Fixture/old.dll'
-    $folderToggle = ExtraToggle $folder
-    $childToggle = ExtraToggle $child
+    $fileToggle = RowToggle 'BepInEx/plugins/Fixture/old.dll'
+    $folderToggle = RowToggle $folder
+    $childToggle = RowToggle $child
     if ($fileToggle.Current.ToggleState -ne 'Off' -or $folderToggle.Current.ToggleState -ne 'Off') { throw 'Cleanup was selected by default.' }
     $folderToggle.Toggle()
     $null = Wait-For 'folder selects its contents' { $childToggle.Current.ToggleState -eq 'On' }
     if ($fileToggle.Current.ToggleState -ne 'Off') { throw 'Selecting a folder selected its sibling.' }
-    Invoke-Control $window 'Select all'
+    Toggle-List 'ToggleCleanup' 'Select all'
     $null = Wait-For 'all extras selected' { $fileToggle.Current.ToggleState -eq 'On' }
+    Toggle-List 'ToggleInstall' 'Deselect all'
+    $installToggle = RowToggle 'BepInEx/plugins/Fixture/Client.dll'
+    if ($fileToggle.Current.ToggleState -ne 'On') { throw 'Changing installation selection changed cleanup.' }
+    Toggle-List 'ToggleCleanup' 'Deselect all'
+    Toggle-List 'ToggleCleanup' 'Select all'
+    if ($installToggle.Current.ToggleState -ne 'Off') { throw 'Changing cleanup selection changed installation.' }
     $childToggle.Toggle()
     $null = Wait-For 'kept child keeps its folder' { $folderToggle.Current.ToggleState -eq 'Off' }
     Invoke-Control $window 'Install'
     $null = Wait-For 'cleanup completed' { Named $window $complete }
     if (Test-Path -LiteralPath $extra) { throw 'Cleanup left the reviewed extra file.' }
+    if ([IO.File]::ReadAllText($client) -ne 'different') { throw 'Cleanup overwrote an unchecked file.' }
     if ([IO.File]::ReadAllText((Join-Path $Game $child)) -ne 'keep') { throw 'Cleanup changed the kept file.' }
     Import-Archive
-    Invoke-Control $window 'Select all'
+    Toggle-List 'ToggleInstall' 'Deselect all'
+    Toggle-List 'ToggleInstall' 'Select all'
+    Toggle-List 'ToggleCleanup' 'Select all'
     Invoke-Control $window 'Install'
     $null = Wait-For 'folder cleanup completed' { Named $window $complete }
     if (Test-Path -LiteralPath (Join-Path $Game $folder)) { throw 'Select all left the reviewed folder.' }
@@ -195,9 +246,15 @@ try {
     [IO.File]::WriteAllText($extra, 'keep')
     Import-Archive
     $null = Wait-For 'required removal' { Named $window ('Remove blocking folder ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll/') }
-    if ((ExtraToggle 'BepInEx/plugins/Fixture/old.dll').Current.ToggleState -ne 'Off') {
+    if ((RowToggle 'BepInEx/plugins/Fixture/old.dll').Current.ToggleState -ne 'Off') {
         throw 'Optional cleanup should start unchecked.'
     }
+    $blocker = RowToggle 'BepInEx/plugins/Fixture/Client.dll/previous.txt'
+    $blocker.Toggle()
+    $null = Wait-For 'replacement skipped with its blocker' { Named $window ('Skip ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
+    $install = Wait-For 'install without replacements' { Named $window 'Install' }
+    if ($install.Current.IsEnabled) { throw 'Install is enabled with only matching files selected.' }
+    $blocker.Toggle()
     Invoke-Control $window 'Install and replace conflicts'
     $null = Wait-For 'conflict replacement completed' { Named $window $complete }
     if (![IO.File]::Exists($client) -or [IO.File]::ReadAllText($extra) -ne 'keep') { throw 'Required removal affected an optional file.' }

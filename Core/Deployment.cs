@@ -6,7 +6,9 @@ public enum FileState { New, NewDirectory, Matching, Different, ExtraFile, Extra
 public sealed record Change(string Path, FileState State, FileFingerprint? Before)
 {
     public bool Extra => State is FileState.ExtraFile or FileState.ExtraDirectory;
-    public bool RequiredRemoval { get; init; }
+    public string? BlockingInstallPath { get; init; }
+    public bool RequiredRemoval => BlockingInstallPath != null;
+    public bool OptionalExtra => Extra && !RequiredRemoval;
     internal (long Size, DateTime Written)? ExtraStamp { get; init; }
     public string PreviewText(bool cleanup) => State switch
     {
@@ -62,13 +64,14 @@ public sealed class Deployment
     }
 
     internal static Deployment Compare(string game, Release release, IReadOnlyList<ArchiveMatch> matches,
-        HashSet<string>? selectedExtras = null)
+        HashSet<string>? selectedExtras = null, HashSet<string>? installPaths = null)
     {
         game = GamePaths.GameRoot(game);
         var changes = new List<Change>();
         var parents = selectedExtras?.SelectMany(GamePaths.Parents).ToHashSet(GamePaths.Comparer);
         foreach (var (relative, entry) in release.Files)
         {
+            if (installPaths != null && !installPaths.Contains(relative)) continue;
             var target = GamePaths.Target(game, relative);
             if (GamePaths.Comparer.Equals(target, release.Archive))
                 throw new IOException($"The selected archive occupies its own destination: {relative}");
@@ -82,31 +85,34 @@ public sealed class Deployment
                     throw new IOException($"A folder occupies the archive destination: {relative}");
                 if (release.Archive.StartsWith(target + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new IOException($"The selected archive is inside the folder to be replaced: {relative}");
-                CollectExtras(target, required: true);
-                changes.Add(new(relative, FileState.ExtraDirectory, null) { RequiredRemoval = true });
+                CollectExtras(target, blockingInstallPath: relative);
+                changes.Add(new(relative, FileState.ExtraDirectory, null) { BlockingInstallPath = relative });
             }
         }
 
         foreach (var folder in release.Folders)
         {
+            bool install = installPaths == null || installPaths.Contains(folder);
+            bool modFolder = GamePaths.IsModFolder(folder);
+            bool scanExtras = modFolder && (parents == null || parents.Contains(folder)) &&
+                !GamePaths.InStockPluginFolder(folder);
+            if (!install && !scanExtras) continue;
             var path = GamePaths.Target(game, folder);
             if (GamePaths.Comparer.Equals(path, release.Archive))
                 throw new IOException($"The selected archive occupies its own destination: {folder}");
-            if (!Directory.Exists(path)) changes.Add(new(folder, FileState.NewDirectory, null));
-            bool modFolder = GamePaths.IsModFolder(folder);
-            if (File.Exists(path))
+            if (install && !Directory.Exists(path)) changes.Add(new(folder, FileState.NewDirectory, null));
+            if (install && File.Exists(path))
             {
                 if ((!modFolder && !GamePaths.InsideModFolder(folder)) || GamePaths.InStockPluginFolder(folder))
                     throw new IOException($"A file occupies the required folder: {folder}");
-                AddExtraFile(folder, path, required: true);
+                AddExtraFile(folder, path, blockingInstallPath: folder);
             }
-            else if (modFolder && (parents == null || parents.Contains(folder)) &&
-                !GamePaths.InStockPluginFolder(folder) && Directory.Exists(path))
-                CollectExtras(path, required: false, wholeFolder: selectedExtras == null);
+            else if (scanExtras && Directory.Exists(path))
+                CollectExtras(path, blockingInstallPath: null, wholeFolder: selectedExtras == null);
         }
         return new(game, release, changes, matches);
 
-        bool CollectExtras(string directory, bool required, bool wholeFolder = true)
+        bool CollectExtras(string directory, string? blockingInstallPath, bool wholeFolder = true)
         {
             GamePaths.CheckLinks(directory);
             bool containsLicense = false;
@@ -122,25 +128,25 @@ public sealed class Deployment
                 {
                     // A directory occupying an archive file is handled with its required removals above.
                     if (release.Files.ContainsKey(relative)) continue;
-                    bool keepForLicense = CollectExtras(path, required, wholeFolder: include);
+                    bool keepForLicense = CollectExtras(path, blockingInstallPath, wholeFolder: include);
                     containsLicense |= keepForLicense;
                     if (include && !keepForLicense && !release.Folders.Contains(relative) && !release.Archive.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                        changes.Add(new(relative, FileState.ExtraDirectory, null) { RequiredRemoval = required });
+                        changes.Add(new(relative, FileState.ExtraDirectory, null) { BlockingInstallPath = blockingInstallPath });
                 }
-                else if (!required && GamePaths.IsLicenseFile(relative))
+                else if (blockingInstallPath == null && GamePaths.IsLicenseFile(relative))
                     containsLicense = true;
                 else if (include && !release.Files.ContainsKey(relative) && !release.Folders.Contains(relative) && !GamePaths.Comparer.Equals(path, release.Archive))
-                    AddExtraFile(relative, path, required);
+                    AddExtraFile(relative, path, blockingInstallPath);
             }
             return containsLicense;
         }
 
-        void AddExtraFile(string relative, string path, bool required)
+        void AddExtraFile(string relative, string path, string? blockingInstallPath)
         {
             var info = new FileInfo(path);
             changes.Add(new(relative, FileState.ExtraFile, null)
             {
-                RequiredRemoval = required,
+                BlockingInstallPath = blockingInstallPath,
                 ExtraStamp = (info.Length, info.LastWriteTimeUtc)
             });
         }
@@ -149,19 +155,31 @@ public sealed class Deployment
     public void Apply(bool cleanup = false) => Apply(cleanup, replaceConflicts: cleanup);
 
     public void Apply(bool cleanup, bool replaceConflicts) =>
-        ApplySelection(cleanup ? null : new HashSet<string>(GamePaths.Comparer), replaceConflicts);
+        ApplySelection(null, cleanup ? null : new HashSet<string>(GamePaths.Comparer), replaceConflicts);
 
     public void Apply(IEnumerable<string> selectedExtras, bool replaceConflicts = false)
+        => ApplySelection(null, OptionalExtras(selectedExtras), replaceConflicts);
+
+    public void Apply(IEnumerable<string> selectedInstallPaths, IEnumerable<string> selectedExtras, bool replaceConflicts = false)
     {
-        var paths = selectedExtras.ToHashSet(GamePaths.Comparer);
-        if (!paths.IsSubsetOf(Changes.Where(c => c.Extra && !c.RequiredRemoval).Select(c => c.Path)))
-            throw new ArgumentException("Select only optional extras from this review.", nameof(selectedExtras));
-        ApplySelection(paths, replaceConflicts);
+        var paths = selectedInstallPaths.ToHashSet(GamePaths.Comparer);
+        if (!paths.IsSubsetOf(Changes.Where(c => !c.Extra).Select(c => c.Path)))
+            throw new ArgumentException("Select only archive paths from this review.", nameof(selectedInstallPaths));
+        paths.UnionWith(paths.ToArray().SelectMany(GamePaths.Parents));
+        ApplySelection(paths, OptionalExtras(selectedExtras), replaceConflicts);
     }
 
-    private void ApplySelection(HashSet<string>? selectedExtras, bool replaceConflicts)
+    private HashSet<string> OptionalExtras(IEnumerable<string> selectedExtras)
     {
-        if (RequiresCleanup && !replaceConflicts)
+        var paths = selectedExtras.ToHashSet(GamePaths.Comparer);
+        if (!paths.IsSubsetOf(Changes.Where(c => c.OptionalExtra).Select(c => c.Path)))
+            throw new ArgumentException("Select only optional extras from this review.", nameof(selectedExtras));
+        return paths;
+    }
+
+    private void ApplySelection(HashSet<string>? installPaths, HashSet<string>? selectedExtras, bool replaceConflicts)
+    {
+        if (!replaceConflicts && Changes.Any(c => c.BlockingInstallPath is { } path && (installPaths == null || installPaths.Contains(path))))
             throw new IOException("Confirm the required file and folder replacements before installing.");
         using var mutex = new Mutex(false, @"Local\Servitor-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(game.ToUpperInvariant()))));
@@ -171,9 +189,10 @@ public sealed class Deployment
         if (!acquired) throw new IOException("Another installation is in progress.");
         try
         {
-            var fresh = Compare(game, release, ArchiveMatches, selectedExtras);
-            var selected = Changes.Where(c => !c.Extra || c.RequiredRemoval || selectedExtras == null ||
-                    selectedExtras.Contains(c.Path) || GamePaths.Parents(c.Path).Any(selectedExtras.Contains))
+            var fresh = Compare(game, release, ArchiveMatches, selectedExtras, installPaths);
+            var selected = Changes.Where(c => c.OptionalExtra
+                    ? selectedExtras == null || selectedExtras.Contains(c.Path) || GamePaths.Parents(c.Path).Any(selectedExtras.Contains)
+                    : installPaths == null || installPaths.Contains(c.BlockingInstallPath ?? c.Path))
                 .Where(c => c.State != FileState.NewDirectory || !Directory.Exists(GamePaths.Target(game, c.Path)));
             if (!selected.SequenceEqual(fresh.Changes)) throw new IOException("Installed files changed. Import the archive again to review them.");
             fresh.ApplyFiles();

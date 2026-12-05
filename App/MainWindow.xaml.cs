@@ -14,6 +14,7 @@ public sealed partial class MainWindow : Window
     private bool busy;
     private bool installing;
     private bool closeRequested;
+    private PreviewRow[] installRows = [];
     private PreviewRow[] extraRows = [];
     private bool updatingSelection;
     private ImportBatch? batch;
@@ -85,7 +86,8 @@ public sealed partial class MainWindow : Window
     private void UpdateButtons()
     {
         GameButton.IsEnabled = !busy && batch == null;
-        Files.IsEnabled = !busy;
+        Files.IsEnabled = Extras.IsEnabled = ToggleCleanup.IsEnabled = !busy;
+        ToggleInstall.IsEnabled = !busy && installRows.Any(r => r.CanSelect);
         ArchivePath.IsEnabled = BrowseButton.IsEnabled = GameButton.IsEnabled && library != null;
         fileDrop.SetEnabled(BrowseButton.IsEnabled);
         ImportButton.IsEnabled = ArchivePath.IsEnabled && !string.IsNullOrWhiteSpace(ArchivePath.Text);
@@ -95,9 +97,10 @@ public sealed partial class MainWindow : Window
     {
         review = null;
         Actions.Visibility = Visibility.Collapsed;
-        Files.ItemsSource = null;
+        Files.ItemsSource = Extras.ItemsSource = null;
+        installRows = [];
         extraRows = [];
-        Files.Visibility = Visibility.Collapsed;
+        ReviewLists.Visibility = Visibility.Collapsed;
         ArchiveNotice.Visibility = Visibility.Collapsed;
         CleanupNotice.IsOpen = false;
         BatchHeading.Visibility = BatchIssues.Visibility = Visibility.Collapsed;
@@ -183,7 +186,7 @@ public sealed partial class MainWindow : Window
         await ReviewNext();
     }
 
-    private async Task ReviewNext()
+    private async Task ReviewNext(bool skipConsecutiveMatches = false)
     {
         var current = batch!;
         while (current.Index < current.Archives.Count)
@@ -195,7 +198,14 @@ public sealed partial class MainWindow : Window
             BatchHeading.Visibility = Visibility.Visible;
             try
             {
-                ShowReview(await Task.Run(archive.Preview));
+                var deployment = await Task.Run(archive.Preview);
+                if (skipConsecutiveMatches && deployment.State == InstallState.Matching)
+                {
+                    current.Skipped++;
+                    current.Index++;
+                    continue;
+                }
+                ShowReview(deployment);
                 return;
             }
             catch (Exception error)
@@ -203,6 +213,7 @@ public sealed partial class MainWindow : Window
                 current.Issues.Add($"{name} — Review failed. {error.Message}");
                 current.FailedReviews++;
                 current.Index++;
+                skipConsecutiveMatches = false;
             }
         }
         FinishBatch();
@@ -247,23 +258,41 @@ public sealed partial class MainWindow : Window
             if (folders > 0) counts.Add(folders == 1 ? "1 extra folder" : $"{folders} extra folders");
             CleanupNotice.Title = $"Found {string.Join(" and ", counts)}";
             CleanupNotice.Message = review.RequiresCleanup
-                ? "Installation removes the blocking paths listed below. Select any other extras you want to remove."
+                ? "Blocking paths are selected with the installation action that replaces them."
                 : "Select the extra files and folders to remove during installation.";
             CleanupNotice.IsOpen = true;
         }
-        InstallButton.Content = review.RequiresCleanup ? "Install and replace conflicts" : "Install";
-        if (!review.RequiresCleanup && batch != null && batch.Index + 1 < batch.Archives.Count)
-            InstallButton.Content = "Install & next";
-        SkipButton.Visibility = batch == null ? Visibility.Collapsed : Visibility.Visible;
+        bool matching = review.State == InstallState.Matching;
+        InstallButton.Visibility = matching ? Visibility.Collapsed : Visibility.Visible;
+        SkipMatchingButton.Visibility = matching ? Visibility.Visible : Visibility.Collapsed;
+        SkipButton.Visibility = !matching && batch != null ? Visibility.Visible : Visibility.Collapsed;
+        SkipConsecutiveButton.Visibility = matching && batch != null && batch.Index + 1 < batch.Archives.Count
+            ? Visibility.Visible : Visibility.Collapsed;
         CancelButton.Content = batch == null ? "Cancel" : "Finish review";
-        var rows = review.Changes.OrderByDescending(c => c.RequiredRemoval).ThenByDescending(c => c.Extra)
+        installRows = review.Changes.Where(c => !c.OptionalExtra)
+            .OrderBy(c => c.BlockingInstallPath ?? c.Path, StringComparer.OrdinalIgnoreCase)
             .Select(c => new PreviewRow(c)).ToArray();
-        extraRows = rows.Where(row => row.Optional).ToArray();
+        extraRows = review.Changes.Where(c => c.OptionalExtra).Select(c => new PreviewRow(c)).ToArray();
+        foreach (var row in installRows) row.PropertyChanged += InstallSelectionChanged;
         foreach (var row in extraRows) row.PropertyChanged += ExtraChanged;
-        Files.ItemsSource = rows;
-        Files.Visibility = Visibility.Visible;
-        SelectAll.Visibility = extraRows.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Files.ItemsSource = installRows.Where(row => row.Change.State != FileState.NewDirectory).ToArray();
+        Extras.ItemsSource = extraRows;
+        CleanupHeading.Visibility = Extras.Visibility = extraRows.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CleanupHeight.Height = extraRows.Length > 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        ReviewLists.Visibility = Visibility.Visible;
         UpdateSelectionButtons();
+    }
+
+    private void InstallSelectionChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (updatingSelection || e.PropertyName != nameof(PreviewRow.Selected) || sender is not PreviewRow row) return;
+        var path = row.InstallPath;
+        var prefix = path + "/";
+        var related = installRows.Where(other =>
+            string.Equals(other.InstallPath, path, StringComparison.OrdinalIgnoreCase) ||
+            other.InstallPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            (row.Selected && path.StartsWith(other.InstallPath + "/", StringComparison.OrdinalIgnoreCase)));
+        SetSelection(related, row.Selected);
     }
 
     private void ExtraChanged(object? sender, PropertyChangedEventArgs e)
@@ -275,17 +304,19 @@ public sealed partial class MainWindow : Window
         var related = extraRows.Where(other =>
             (change.State == FileState.ExtraDirectory && other.Change.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) ||
             (!remove && change.Path.StartsWith(other.Change.Path + "/", StringComparison.OrdinalIgnoreCase)));
-        SetExtraSelection(related, remove);
+        SetSelection(related, remove);
     }
 
-    private void SelectAllExtras(object sender, RoutedEventArgs e) => SetExtraSelection(extraRows, true);
+    private bool HasUnselectedInstallRows => installRows.Any(r => r.CanSelect && !r.Selected);
+    private void ToggleAllInstall(object sender, RoutedEventArgs e) => SetSelection(installRows, HasUnselectedInstallRows);
+    private void ToggleAllCleanup(object sender, RoutedEventArgs e) => SetSelection(extraRows, extraRows.Any(r => !r.Selected));
 
-    private void SetExtraSelection(IEnumerable<PreviewRow> rows, bool remove)
+    private void SetSelection(IEnumerable<PreviewRow> rows, bool selected)
     {
         updatingSelection = true;
         try
         {
-            foreach (var row in rows) row.Selected = remove;
+            foreach (var row in rows) row.Selected = selected;
         }
         finally { updatingSelection = false; }
         UpdateSelectionButtons();
@@ -293,9 +324,11 @@ public sealed partial class MainWindow : Window
 
     private void UpdateSelectionButtons()
     {
-        int selected = extraRows.Count(row => row.Selected);
-        SelectAll.IsEnabled = selected < extraRows.Length;
-        InstallButton.IsEnabled = selected > 0 || review!.Changes.Any(c => c.RequiredRemoval || (!c.Extra && c.State != FileState.Matching));
+        ToggleInstall.Content = HasUnselectedInstallRows ? "Select all" : "Deselect all";
+        ToggleCleanup.Content = extraRows.All(r => r.Selected) ? "Deselect all" : "Select all";
+        InstallButton.Content = installRows.Any(r => r.Selected && r.Change.RequiredRemoval) ? "Install and replace conflicts" :
+            batch != null && batch.Index + 1 < batch.Archives.Count ? "Install & next" : "Install";
+        InstallButton.IsEnabled = extraRows.Any(r => r.Selected) || installRows.Any(r => r.Selected);
     }
     private void Cancel(object sender, RoutedEventArgs e)
     {
@@ -303,11 +336,20 @@ public sealed partial class MainWindow : Window
         else FinishBatch();
     }
 
-    private async void Skip(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void Skip(object sender, RoutedEventArgs e) => await SkipCurrent(false);
+
+    private async void SkipConsecutive(object sender, RoutedEventArgs e) => await SkipCurrent(true);
+
+    private Task SkipCurrent(bool skipConsecutiveMatches) => Run(async () =>
     {
-        batch!.Skipped++;
+        if (batch == null)
+        {
+            ClearReview("");
+            return;
+        }
+        batch.Skipped++;
         batch.Index++;
-        await ReviewNext();
+        await ReviewNext(skipConsecutiveMatches);
     });
 
     private async void Install(object sender, RoutedEventArgs e)
@@ -319,13 +361,15 @@ public sealed partial class MainWindow : Window
 
         async Task InstallCurrent()
         {
+            var selectedInstall = installRows.Where(row => row.Selected && !row.Change.Extra).Select(row => row.Change.Path).ToArray();
             var selectedExtras = extraRows.Where(row => row.Selected).Select(row => row.Change.Path).ToArray();
+            bool replaceConflicts = installRows.Any(row => row.Selected && row.Change.RequiredRemoval);
             var name = Path.GetFileName(batch == null ? ArchivePath.Text : batch.Archives[batch.Index].Path);
             Status.Text = $"Installing {name}…";
             installing = true;
             try
             {
-                await Task.Run(() => deployment.Apply(selectedExtras, replaceConflicts: deployment.RequiresCleanup));
+                await Task.Run(() => deployment.Apply(selectedInstall, selectedExtras, replaceConflicts));
                 if (batch != null) batch.Installed++;
             }
             catch (Exception error) when (batch != null)

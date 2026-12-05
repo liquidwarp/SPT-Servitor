@@ -153,6 +153,42 @@ public sealed class LifecycleTests
     }
 
     [Fact]
+    public void PartialInstallOnlyChecksAndWritesSelectedPaths()
+    {
+        using var w = new Workspace();
+        var changed = w.Write(Workspace.Client, "original");
+        var extra = w.Write("BepInEx/plugins/Fixture/old.dll", "old");
+        var review = w.Review(w.Zip(w.Payload()));
+        using var locked = File.Open(changed, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        review.Apply([Workspace.Server], ["BepInEx/plugins/Fixture/old.dll"]);
+        Assert.Equal("original".Length, locked.Length);
+        Assert.False(File.Exists(extra));
+        Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(Path.Combine(w.Game, Workspace.Server)));
+        Assert.False(File.Exists(Path.Combine(w.Game, Workspace.OldData)));
+        Assert.False(Directory.Exists(Path.Combine(w.Game, "BepInEx/config")));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlySelectedInstallPathsReplaceTheirBlockers(bool fileToDirectory)
+    {
+        using var w = new Workspace();
+        const string path = "BepInEx/plugins/Fixture/asset";
+        const string nested = path + "/nested/data";
+        var existing = w.Write(fileToDirectory ? path : nested, "keep");
+        var target = fileToDirectory ? nested : path;
+        var archive = w.Zip(new Dictionary<string, byte[]> { [target] = [7], ["other.ini"] = [3] });
+        var review = w.Review(archive);
+        review.Apply(["other.ini"], []);
+        Assert.Equal("keep", File.ReadAllText(existing));
+        Assert.Equal(new byte[] { 3 }, File.ReadAllBytes(Path.Combine(w.Game, "other.ini")));
+        Assert.Throws<IOException>(() => review.Apply([target], []));
+        review.Apply([target], [], replaceConflicts: true);
+        Assert.Equal(new byte[] { 7 }, File.ReadAllBytes(Path.Combine(w.Game, target)));
+    }
+
+    [Fact]
     public void LockedAndChangingExtrasCanBeKept()
     {
         using var w = new Workspace();
