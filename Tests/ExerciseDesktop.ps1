@@ -95,10 +95,11 @@ function Test-Batch {
     if (!(Test-Path -LiteralPath (Join-Path $stored 'Batch B.zip'))) { throw 'The second archive was not imported upfront.' }
     Invoke-Control $window 'Install & next'
     $null = Wait-For 'fresh comparison after first install' { Named $window ('Overwrite ' + [char]0x2192 + ' batch.ini') }
+    $issue = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty, 'IssueText')
+    if ($window.FindFirst($scope, $issue)) { throw 'A batch warning appeared in an individual archive review.' }
     Invoke-Control $window 'Skip'
     Invoke-Control $window 'Finish review'
     $null = Wait-For 'batch summary' { Named $window ("3 of 4 archives imported" + $separator + "1 installed" + $separator + "1 skipped" + $separator + "1 left for later") }
-    $issue = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty, 'IssueText')
     if ($window.FindFirst($scope, $issue).Current.Name -notlike 'Damaged.zip*') { throw 'The summary did not identify the failed archive.' }
     if ([IO.File]::ReadAllBytes((Join-Path $Game 'batch.ini'))[0] -ne 1) { throw 'Skipping changed the installed file.' }
 
@@ -140,7 +141,6 @@ try {
         if (!$process.CloseMainWindow() -or !$process.WaitForExit(30000)) { throw 'Servitor did not close after installation.' }
         return
     }
-    if (!$FromGameFolder) { Test-Batch }
     Import-Archive
     $null = Wait-For 'new comparison' { Named $window 'All archive files are new.' }
     if ($FromGameFolder) {
@@ -202,6 +202,8 @@ try {
     $null = Wait-For 'conflict replacement completed' { Named $window $complete }
     if (![IO.File]::Exists($client) -or [IO.File]::ReadAllText($extra) -ne 'keep') { throw 'Required removal affected an optional file.' }
     [IO.File]::Delete($extra)
+    if (!$FromGameFolder) { Test-Batch }
+    if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000)) { throw 'Servitor did not close after review finished.' }
 } finally {
     if (!$process.HasExited) { $null = $process.CloseMainWindow(); if (!$process.WaitForExit(3000)) { $process.Kill() } }
 }

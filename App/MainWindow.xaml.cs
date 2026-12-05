@@ -12,6 +12,8 @@ public sealed partial class MainWindow : Window
     private ArchiveLibrary? library;
     private Deployment? review;
     private bool busy;
+    private bool installing;
+    private bool closeRequested;
     private PreviewRow[] extraRows = [];
     private bool updatingSelection;
     private ImportBatch? batch;
@@ -30,7 +32,14 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Servitor.ico"));
         fileDrop = new(this, DropArchives);
+        AppWindow.Closing += (_, args) =>
+        {
+            if (!installing) return;
+            args.Cancel = true;
+            closeRequested = true;
+        };
         var folder = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault()
             ?? Path.GetDirectoryName(Environment.ProcessPath!)!;
         GameLabel.Text = "Choose the SPT folder.";
@@ -180,7 +189,6 @@ public sealed partial class MainWindow : Window
             ClearReview("Comparing files…");
             BatchHeading.Text = $"Archive {current.Index + 1} of {current.Archives.Count} · {name}";
             BatchHeading.Visibility = Visibility.Visible;
-            ShowIssues(current);
             try
             {
                 ShowReview(await Task.Run(archive.Preview));
@@ -196,12 +204,6 @@ public sealed partial class MainWindow : Window
         FinishBatch();
     }
 
-    private void ShowIssues(ImportBatch current)
-    {
-        IssueText.Text = string.Join(Environment.NewLine, current.Issues);
-        BatchIssues.Visibility = current.Issues.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-    }
-
     private void FinishBatch()
     {
         var current = batch!;
@@ -211,7 +213,8 @@ public sealed partial class MainWindow : Window
         if (current.FailedReviews > 0) summary += $" · {current.FailedReviews} failed during review or installation";
         if (current.Index < imported) summary += $" · {imported - current.Index} left for later";
         ClearReview(summary);
-        ShowIssues(current);
+        IssueText.Text = string.Join(Environment.NewLine, current.Issues);
+        BatchIssues.Visibility = current.Issues.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         UpdateButtons();
     }
 
@@ -307,39 +310,30 @@ public sealed partial class MainWindow : Window
     {
         var deployment = review;
         if (busy || deployment == null) return;
-        bool closeRequested = false;
-        AppWindow.Closing += DeferClose;
-        try { await Run(InstallCurrent); }
-        finally { AppWindow.Closing -= DeferClose; }
+        await Run(InstallCurrent);
         if (closeRequested) Close();
-
-        void DeferClose(AppWindow window, AppWindowClosingEventArgs args)
-        {
-            args.Cancel = true;
-            closeRequested = true;
-        }
 
         async Task InstallCurrent()
         {
             var selectedExtras = extraRows.Where(row => row.Selected).Select(row => row.Change.Path).ToArray();
             var name = Path.GetFileName(batch == null ? ArchivePath.Text : batch.Archives[batch.Index].Path);
             Status.Text = $"Installing {name}…";
-            try { await Task.Run(() => deployment.Apply(selectedExtras, replaceConflicts: deployment.RequiresCleanup)); }
-            catch (Exception error)
+            installing = true;
+            try
             {
-                closeRequested = false;
-                if (batch == null) throw;
+                await Task.Run(() => deployment.Apply(selectedExtras, replaceConflicts: deployment.RequiresCleanup));
+                if (batch != null) batch.Installed++;
+            }
+            catch (Exception error) when (batch != null)
+            {
                 batch.Issues.Add($"{name} — Installation failed. {error.Message}");
                 batch.FailedReviews++;
-                batch.Index++;
-                await ReviewNext();
-                return;
             }
+            finally { installing = false; }
             if (closeRequested) return;
             if (batch == null) ClearReview($"Installed {name}.");
             else
             {
-                batch.Installed++;
                 batch.Index++;
                 await ReviewNext();
             }

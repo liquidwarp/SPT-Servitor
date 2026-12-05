@@ -22,6 +22,9 @@ internal sealed record Release(string Archive, IReadOnlyDictionary<string, FileF
 
 internal static class ModArchive
 {
+    // SharpCompress grows the LZMA2 history on demand for large mod archives.
+    static ModArchive() => DictionarySizeLimits.Lzma2 = 1L << 30;
+
     public static Release Inspect(FileStream input)
     {
         using var archive = ArchiveFactory.OpenArchive(input, new SharpCompress.Readers.ReaderOptions { LeaveStreamOpen = true });

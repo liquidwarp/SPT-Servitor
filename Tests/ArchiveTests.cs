@@ -211,6 +211,23 @@ public sealed class ArchiveTests
         Assert.Throws<InvalidDataException>(() => w.Review(tar));
     }
 
+    [Fact]
+    public void InstallsLzma2PayloadBeyond64MiB()
+    {
+        using var w = new Workspace();
+        const long length = 64L * 1024 * 1024 + 1;
+        var payload = Path.Combine(w.Downloads, "large.bundle");
+        using (var file = File.Create(payload))
+            file.SetLength(length);
+        var archive = Path.Combine(w.Downloads, "large.7z");
+        var sevenZip = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip", "7z.exe");
+        Workspace.Run(sevenZip, "a", "-t7z", "-mx=1", "-m0=LZMA2:d=256m", "-mmt=1", archive, payload);
+
+        w.Review(archive).Apply();
+        Assert.Equal(length, new FileInfo(Path.Combine(w.Game, "large.bundle")).Length);
+        Assert.Equal(InstallState.Matching, w.Review(archive).State);
+    }
+
     [Theory]
     [InlineData(".7z")]
     [InlineData(".zip")]

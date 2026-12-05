@@ -5,17 +5,27 @@ namespace Servitor.Tests;
 
 public sealed class DesktopTests
 {
-    [Fact, Trait("Category", "Desktop")]
-    public void ClosingDuringInstallFinishesTheTransaction()
+    [Theory, Trait("Category", "Desktop")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClosingDuringInstallFinishesTheTransaction(bool failInstall)
     {
         using var w = new Workspace();
         var files = Enumerable.Range(0, 512).ToDictionary(i => $"BepInEx/plugins/Fixture/assets/{i}.txt",
             i => BitConverter.GetBytes(i + 1));
         var archive = w.Zip(files);
+        var firstPath = files.Keys.First();
+        // Allow comparison and staging, then prevent replacement during commit.
+        using var locked = failInstall ? File.OpenRead(w.Write(firstPath, "original")) : null;
         Workspace.Run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
             Path.Combine(AppContext.BaseDirectory, "ExerciseDesktop.ps1"),
             Environment.GetEnvironmentVariable("SERVITOR_APP")!, w.Game, archive, "-CloseDuringInstall");
-        Assert.Equal(InstallState.Matching, w.Review(archive).State);
+        if (failInstall)
+        {
+            Assert.Equal("original", File.ReadAllText(Path.Combine(w.Game, firstPath)));
+            Assert.All(files.Keys.Skip(1), path => Assert.False(File.Exists(Path.Combine(w.Game, path))));
+        }
+        else Assert.Equal(InstallState.Matching, w.Review(archive).State);
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(w.Game, "Servitor/staging")));
     }
 

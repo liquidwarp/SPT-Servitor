@@ -17,6 +17,7 @@
     <ApplicationIcon>Servitor.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="Servitor.ico" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../Core/Servitor.Core.csproj" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.0" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
