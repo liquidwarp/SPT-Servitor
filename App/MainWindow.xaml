@@ -38,10 +38,9 @@
         <StackPanel Spacing="4">
             <TextBlock Text="Servitor" Style="{ThemeResource TitleTextBlockStyle}"/>
             <SelectorBar x:Name="ModeSelector" AutomationProperties.Name="Archive operation">
-                <SelectorBarItem x:Name="ArchiveMode" Text="Archive" AutomationProperties.Name="Archive mode"/>
+                <SelectorBarItem x:Name="ArchivesMode" Text="Archives" AutomationProperties.Name="Archives mode"/>
                 <SelectorBarItem x:Name="InstallMode" Text="Install" AutomationProperties.Name="Install mode"/>
                 <SelectorBarItem x:Name="UninstallMode" Text="Uninstall" AutomationProperties.Name="Uninstall mode"/>
-                <SelectorBarItem x:Name="AuditMode" Text="Audit" AutomationProperties.Name="Audit mode"/>
             </SelectorBar>
         </StackPanel>
         <Grid Grid.Row="1" ColumnSpacing="12">
@@ -54,7 +53,7 @@
             <TextBlock x:Name="GameLabel" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
             <Button x:Name="RefreshButton" Grid.Column="2" Content="Refresh" Click="RefreshReport"/>
         </Grid>
-        <Grid x:Name="ImportControls" Grid.Row="2" ColumnSpacing="8">
+        <Grid Grid.Row="2" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -77,8 +76,6 @@
             </ScrollViewer>
             <InfoBar x:Name="CleanupNotice" IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite"/>
         </StackPanel>
-        <ListView x:Name="ReportList" Grid.Row="4" Visibility="Collapsed" SelectionMode="None"
-                  ItemContainerStyle="{StaticResource ArchiveItem}" ItemTemplate="{StaticResource ArchiveTemplate}"/>
         <Grid x:Name="AuditPane" Grid.Row="4" Visibility="Collapsed" ColumnSpacing="24" RowSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="2*"/>
@@ -91,7 +88,15 @@
             </Grid.RowDefinitions>
             <StackPanel Orientation="Horizontal" Spacing="12">
                 <TextBlock Text="Stored archives" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
-                <Button x:Name="ToggleAudit" Content="Select all" Click="ToggleAllAudit"/>
+                <DropDownButton x:Name="AuditSelection" Content="Selection">
+                    <DropDownButton.Flyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem x:Name="ToggleAudit" Text="Select all" Click="ToggleAllAudit"/>
+                            <MenuFlyoutItem x:Name="SelectInstalled" Text="Select installed" Click="SelectAuditStatus"/>
+                            <MenuFlyoutItem Text="Select uninstalled" Click="SelectAuditStatus"/>
+                        </MenuFlyout>
+                    </DropDownButton.Flyout>
+                </DropDownButton>
             </StackPanel>
             <ListView x:Name="AuditArchives" Grid.Row="1" AutomationProperties.Name="Select stored archives"
                       SelectionMode="Multiple" SelectionChanged="AuditSelectionChanged"

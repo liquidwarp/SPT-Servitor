@@ -41,6 +41,7 @@ public sealed class DesktopTests
             foreach (var (name, bytes) in new[] { ("Batch A.zip", new byte[] { 1 }), ("Batch B.zip", new byte[] { 2 }), ("Batch C.zip", new byte[] { 3 }) })
                 File.Move(w.Zip(new Dictionary<string, byte[]> { ["batch.ini"] = bytes }), Path.Combine(w.Downloads, name));
             File.WriteAllText(Path.Combine(w.Downloads, "Damaged.zip"), "invalid");
+            File.Move(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [9] }), Path.Combine(w.Downloads, "Partial.zip"));
             File.Move(w.Zip(new Dictionary<string, byte[]> { ["occupied/file"] = [1] }), Path.Combine(w.Downloads, "Blocked.zip"));
             w.Write("occupied", "keep");
             const string removal = "BepInEx/plugins/Removal/mod.ini";

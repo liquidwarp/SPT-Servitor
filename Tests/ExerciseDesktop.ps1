@@ -103,14 +103,46 @@ public static class PickerInput {
 function Test-AuditActions {
     $name = 'audit-copy.zip'
     $copy = Join-Path $Game "Servitor/archives/$name"
-    Copy-Item -LiteralPath $Source -Destination $copy
-    $audit = Named $window 'Audit mode'
+    $audit = Named $window 'Archives mode'
     $audit.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $null = Wait-For 'installed status in audit' { Named $window 'Installed' }
-    Toggle-List 'ToggleAudit' 'Select all'
-    Toggle-List 'ToggleAudit' 'Deselect all'
+    $original = [IO.Path]::GetFileName($Source)
+    $list = Named $window 'Select stored archives'
+    (Named $list $original).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Control $window 'Install'
+    $null = Wait-For 'stored archive preview' { Named $window 'Copy preview' }
+    Invoke-Control $window 'Cancel'
+    Copy-Item -LiteralPath $Source -Destination $copy
+    foreach ($fixture in 'Batch A.zip', 'Partial.zip') {
+        Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Source) $fixture) -Destination (Split-Path -Parent $copy)
+    }
+    $audit.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $list = Wait-For 'cached list after cancelling preview' { Named $window 'Select stored archives' }
+    if ((Named $list $name) -or !(Named $list $original).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+        throw 'Returning to Archives rescanned the folder or lost the checked archive.'
+    }
+    Invoke-Control $window 'Refresh'
+    $null = Wait-For 'external archive after refresh' { Named $list $name }
+    function Choose-Selection([string]$label, [string[]]$expected) {
+        $menu = Wait-For 'archive selection menu' { Named $window 'Selection' }
+        $flyout = $menu.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $command = Wait-For $label {
+            $item = Named $window $label
+            if ($item -and !$item.Current.IsOffscreen) { return $item }
+            if ($flyout.Current.ExpandCollapseState -eq 'Collapsed') { $flyout.Expand() }
+        }
+        $command.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $null = Wait-For "$label to select the expected archives" {
+            $rows = $list.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $names = @($rows | ForEach-Object { $_.Current.Name } | Sort-Object)
+            ($names -join '|') -eq (($expected | Sort-Object) -join '|')
+        }
+    }
+    Choose-Selection 'Select all' @($original, $name, 'Batch A.zip', 'Partial.zip')
+    Choose-Selection 'Deselect all' @()
     if ((Named-Button $window 'Delete').Current.IsEnabled) { throw 'Delete is enabled without an archive selection.' }
-    Toggle-List 'ToggleAudit' 'Select all'
+    Choose-Selection 'Select uninstalled' @('Batch A.zip')
+    Choose-Selection 'Select installed' @($original, $name)
     Invoke-Control $window 'Uninstall'
     $null = Wait-For 'uninstall review of both stored archives' { Named $window 'Uninstall & next' }
     Invoke-Control $window 'Finish review'
@@ -222,25 +254,31 @@ try {
     foreach ($directory in 'Servitor/archives', 'Servitor/staging') {
         $null = Wait-For $directory { Test-Path -LiteralPath (Join-Path $Game $directory) -PathType Container }
     }
-    $tab = Wait-For 'default Archive view' {
-        $item = Named $window 'Archive mode'
+    $tab = Wait-For 'default Archives view' {
+        $item = Named $window 'Archives mode'
         if ($item -and $item.Current.IsEnabled -and $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) { $item }
+    }
+    $selector = Named $window 'Archive operation'
+    $tabs = $selector.FindAll($scope, $any) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -like '* mode' }
+    if (($tabs -join ', ') -ne 'Archives mode, Install mode, Uninstall mode') {
+        throw "Unexpected tabs or order: $tabs"
     }
     if (!$CloseDuringInstall) {
         if ($FromGameFolder) { Import-Archive }
         else {
             $damaged = Join-Path (Split-Path -Parent $Source) 'Damaged.zip'
             Select-Archives @($Source, $damaged)
-            $null = Wait-For 'archive import failure shown by filename' {
+            $null = Wait-For 'failed import in Archives' {
                 $window.FindAll($scope, $any) | Where-Object { $_.Current.Name -like 'Damaged.zip*Import failed*' } | Select-Object -First 1
             }
         }
-        $null = Wait-For 'imported copy in Archive' {
-            $list = Named $window 'Stored archives'
+        $null = Wait-For 'imported file in the Archives list' {
+            $list = Named $window 'Select stored archives'
             if ($list) { Named $list ([IO.Path]::GetFileName($Source)) }
         }
+        $null = Wait-For 'uninstalled archive after import' { Named $window 'Uninstalled' }
         if ((Named $window 'Copy preview') -or (Test-Path -LiteralPath (Join-Path $Game 'BepInEx/plugins/Fixture/Client.dll'))) {
-            throw 'Archive import opened an installation review or installed a mod file.'
+            throw 'Archives import started an install review or copied a mod file into the game.'
         }
     }
     (Named $window 'Install mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -262,14 +300,13 @@ try {
     Invoke-Control $window 'Cancel'
     $client = Join-Path $Game 'BepInEx/plugins/Fixture/Client.dll'
     if (Test-Path -LiteralPath $client) { throw 'Cancel installed a file.' }
-    $tab = Wait-For 'audit mode' { Named $window 'Audit mode' }
-    $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    $null = Wait-For 'missing client in audit' { Named $window ('Missing ' + [char]0x2014 + ' BepInEx/plugins/Fixture/Client.dll') }
-    if (Named $window 'Import archive') { throw 'Import is visible during audit.' }
-    $tab = Named $window 'Archive mode'
+    $tab = Wait-For 'Archives mode' { Named $window 'Archives mode' }
     $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $null = Wait-For 'stored archive listed' { Named $window ([IO.Path]::GetFileName($Source)) }
     $null = Wait-For 'uninstalled status in archive list' { Named $window 'Uninstalled' }
+    if (Named $window ('Missing ' + [char]0x2014 + ' BepInEx/plugins/Fixture/Client.dll')) {
+        throw 'Audit reported a missing file for an uninstalled archive.'
+    }
     $tab = Named $window 'Install mode'
     $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Import-Archive

@@ -66,6 +66,9 @@ public sealed class ArchiveTests
         library.Import(w.Zip(new Dictionary<string, byte[]> {
             [Workspace.Client.ToUpperInvariant()] = [6], ["BepInEx/plugins/Fixture/second.dll"] = [7]
         }));
+        library.Import(w.Zip(new Dictionary<string, byte[]> {
+            ["BepInEx/plugins/Other/mod.dll"] = [8], ["BepInEx/plugins/Fixture/absent.dll"] = [9]
+        }));
         w.Write("BepInEx/plugins/Fixture/second.dll", "locally modified");
         w.Write(Workspace.Config, "local config");
         w.Write("BepInEx/plugins/Fixture/old/nested.txt", "extra");
@@ -76,7 +79,7 @@ public sealed class ArchiveTests
         w.Write("BepInEx/config/loose.cfg", "unrelated");
 
         var report = library.Audit();
-        Assert.Equal(2, report.ArchivesChecked);
+        Assert.Equal(3, report.ArchivesChecked);
         Assert.Empty(report.UnreadableArchives);
         Assert.Equal([Workspace.Client, "BepInEx/plugins/spt/packaged.dll", Workspace.Server],
             report.MissingFiles, StringComparer.OrdinalIgnoreCase);
@@ -142,14 +145,14 @@ public sealed class ArchiveTests
         Assert.Equal(["A.zip", "b.zip"], library.ListArchives());
         var report = library.Audit();
         Assert.Equal(["A.zip"], report.UnreadableArchives);
-        Assert.Contains(Workspace.Server, report.MissingFiles);
+        Assert.Empty(report.MissingFiles);
 
         File.Delete(second);
         File.Copy(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [1] }), archived, true);
         Assert.Equal(["A.zip"], library.ListArchives());
         report = library.Audit();
         Assert.Empty(report.UnreadableArchives);
-        Assert.Equal([Workspace.Client], report.MissingFiles);
+        Assert.Empty(report.MissingFiles);
     }
 
     [Fact]

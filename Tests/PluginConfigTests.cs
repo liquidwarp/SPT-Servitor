@@ -7,6 +7,35 @@ namespace Servitor.Tests;
 
 public sealed class PluginConfigTests
 {
+    [Fact]
+    public void AuditReportsOnlyConfigsOwnedExclusivelyByAbsentPlugins()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        var source = w.Zip(new Dictionary<string, byte[]> {
+            [Workspace.Client] = PluginDll("BepInEx.Core", "fixture.client", "shared", "packaged", "BepInEx")
+        });
+        var imported = library.Import(source);
+        imported.Preview().Apply();
+        w.Write(Workspace.Config, "player settings");
+        w.Write("BepInEx/config/shared.cfg", "in use");
+        w.Write("BepInEx/config/BepInEx.cfg", "global settings");
+        w.Write("BepInEx/config/unrelated.cfg", "unknown owner");
+        const string packaged = "BepInEx/config/packaged.cfg";
+        library.Preview(w.Zip(new Dictionary<string, byte[]> { [packaged] = [1] })).Apply();
+        Assert.Empty(library.Audit().ExtraFiles);
+
+        imported.Preview(DeploymentMode.Uninstall).Apply();
+        File.Delete(source);
+        var otherDll = w.Write("BepInEx/plugins/Renamed.dll", "");
+        File.WriteAllBytes(otherDll, PluginDll("BepInEx", "shared"));
+        var report = library.Audit();
+        Assert.Empty(report.MissingFiles);
+        Assert.Equal([Workspace.Config], report.ExtraFiles);
+        File.Delete(otherDll);
+        Assert.Equal([Workspace.Config, "BepInEx/config/shared.cfg"], new ArchiveLibrary(w.Game).Audit().ExtraFiles);
+    }
+
     [Theory]
     [InlineData(DeploymentMode.Install, Workspace.Client, "BepInEx")]
     [InlineData(DeploymentMode.Install, "BepInEx/plugins/Fixture/renamed.dll", "BepInEx.Core")]

@@ -6,9 +6,46 @@ namespace Servitor.Core;
 
 internal sealed record InstalledPlugin(string Dll, string Id, string Name, string Version)
 {
-    internal static IReadOnlyList<InstalledPlugin> Read(string game, string dll)
+    internal string ConfigPath => $"BepInEx/config/{Id}.cfg";
+
+    internal static bool IsPluginDll(string path) => GamePaths.Under(path, "BepInEx/plugins") &&
+        path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+
+    internal static IReadOnlyList<string> ReadArchiveConfigs(Release release)
     {
-        var path = GamePaths.Target(game, dll);
+        var dlls = release.Files.Keys.Where(IsPluginDll).ToArray();
+        if (dlls.Length == 0) return [];
+        var staging = Directory.CreateTempSubdirectory("Servitor-");
+        try
+        {
+            var targets = new Dictionary<string, string>(GamePaths.Comparer);
+            foreach (var dll in dlls) targets.Add(dll, Path.Combine(staging.FullName, $"{targets.Count}.dll"));
+            ModArchive.Stage(release, staging.FullName, targets);
+            return targets.SelectMany(pair => ReadFile(pair.Value, pair.Key))
+                .Select(plugin => plugin.ConfigPath).Distinct(GamePaths.Comparer).ToArray();
+        }
+        finally { staging.Delete(true); }
+    }
+
+    internal static void ExcludeInstalledConfigs(string game, HashSet<string> configs)
+    {
+        if (configs.Count == 0) return;
+        var folder = GamePaths.Target(game, "BepInEx/plugins");
+        if (!Directory.Exists(folder)) return;
+        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+        foreach (var file in Directory.EnumerateFiles(folder, "*.dll", options))
+        {
+            var dll = Path.GetRelativePath(game, file).Replace('\\', '/');
+            foreach (var plugin in Read(game, dll)) configs.Remove(plugin.ConfigPath);
+            if (configs.Count == 0) break;
+        }
+    }
+
+    internal static IReadOnlyList<InstalledPlugin> Read(string game, string dll) =>
+        ReadFile(GamePaths.Target(game, dll), dll);
+
+    private static IReadOnlyList<InstalledPlugin> ReadFile(string path, string dll)
+    {
         var plugins = new List<InstalledPlugin>();
         try
         {

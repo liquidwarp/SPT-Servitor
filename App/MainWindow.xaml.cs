@@ -12,7 +12,9 @@ public sealed partial class MainWindow : Window
 {
     private readonly WindowFileDrop fileDrop;
     private ArchiveLibrary? library;
-    private bool ShowingReport => ModeSelector.SelectedItem == AuditMode || ModeSelector.SelectedItem == ArchiveMode;
+    private AuditReport? cachedReport;
+    private int auditedArchiveRevision;
+    private bool ShowingReport => ModeSelector.SelectedItem == ArchivesMode;
     private DeploymentMode Mode => ModeSelector.SelectedItem == UninstallMode ? DeploymentMode.Uninstall : DeploymentMode.Install;
     private Deployment? review;
     private bool busy;
@@ -38,7 +40,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        ModeSelector.SelectedItem = ArchiveMode;
+        ModeSelector.SelectedItem = ArchivesMode;
         ModeSelector.SelectionChanged += ChangeMode;
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Servitor.ico"));
         fileDrop = new(this, DropArchives);
@@ -103,9 +105,7 @@ public sealed partial class MainWindow : Window
         ModeSelector.IsEnabled = GameButton.IsEnabled;
         Files.IsEnabled = Extras.IsEnabled = ToggleCleanup.IsEnabled = !busy;
         ToggleInstall.IsEnabled = !busy && installRows.Any(r => r.CanSelect);
-        bool showSelector = ModeSelector.SelectedItem != AuditMode;
-        ImportControls.Visibility = showSelector ? Visibility.Visible : Visibility.Collapsed;
-        ArchivePath.IsEnabled = BrowseButton.IsEnabled = showSelector && GameButton.IsEnabled && library != null;
+        ArchivePath.IsEnabled = BrowseButton.IsEnabled = GameButton.IsEnabled && library != null;
         RefreshButton.Visibility = ShowingReport ? Visibility.Visible : Visibility.Collapsed;
         RefreshButton.IsEnabled = ShowingReport && !busy && library != null;
         AuditArchives.IsEnabled = !busy;
@@ -131,10 +131,7 @@ public sealed partial class MainWindow : Window
         installRows = [];
         extraRows = [];
         ReviewLists.Visibility = Visibility.Collapsed;
-        ReportList.ItemsSource = null;
-        ReportList.Visibility = Visibility.Collapsed;
         AuditPane.Visibility = Visibility.Collapsed;
-        AuditArchives.ItemsSource = AuditFindings.ItemsSource = null;
         ArchiveNotice.Visibility = Visibility.Collapsed;
         CleanupNotice.IsOpen = false;
         BatchHeading.Visibility = BatchIssues.Visibility = Visibility.Collapsed;
@@ -153,6 +150,7 @@ public sealed partial class MainWindow : Window
         ClearReview("Reading stored archive manifests…");
         var game = Deployment.PrepareGameFolder(folder);
         library = await Task.Run(() => new ArchiveLibrary(game));
+        cachedReport = null;
         GameLabel.Text = library.Game;
         if (ShowingReport)
         {
@@ -163,7 +161,11 @@ public sealed partial class MainWindow : Window
             $"Could not read {string.Join(", ", library.UnreadableArchives)} while loading stored archives.";
     }
 
-    private async void RefreshReport(object sender, RoutedEventArgs e) => await Run(ShowReport);
+    private async void RefreshReport(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        cachedReport = null;
+        await ShowReport();
+    });
 
     private void ToggleAllAudit(object sender, RoutedEventArgs e)
     {
@@ -173,12 +175,20 @@ public sealed partial class MainWindow : Window
 
     private void AuditSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateAuditButtons();
 
+    private void SelectAuditStatus(object sender, RoutedEventArgs e)
+    {
+        var status = ReferenceEquals(sender, SelectInstalled) ? ArchiveStatus.Installed : ArchiveStatus.Uninstalled;
+        AuditArchives.SelectedItems.Clear();
+        foreach (StoredArchive archive in AuditArchives.Items)
+            if (archive.Status == status) AuditArchives.SelectedItems.Add(archive);
+    }
+
     private void UpdateAuditButtons()
     {
         int count = AuditArchives.Items.Count;
         int selected = AuditArchives.SelectedItems.Count;
-        ToggleAudit.IsEnabled = !busy && count > 0;
-        ToggleAudit.Content = count > 0 && selected == count ? "Deselect all" : "Select all";
+        AuditSelection.IsEnabled = !busy && count > 0;
+        ToggleAudit.Text = count > 0 && selected == count ? "Deselect all" : "Select all";
         AuditDelete.IsEnabled = AuditInstall.IsEnabled = AuditUninstall.IsEnabled = !busy && selected > 0;
     }
 
@@ -225,12 +235,7 @@ public sealed partial class MainWindow : Window
             return errors;
         });
         await ShowReport();
-        if (failures.Count > 0)
-        {
-            if (BatchIssues.Visibility == Visibility.Visible) failures.Add(IssueText.Text);
-            IssueText.Text = string.Join(Environment.NewLine, failures);
-            BatchIssues.Visibility = Visibility.Visible;
-        }
+        ShowIssues(failures);
     });
 
     private async Task ShowReport()
@@ -238,37 +243,27 @@ public sealed partial class MainWindow : Window
         var current = library;
         ClearReview("");
         if (current == null) return;
-        if (ModeSelector.SelectedItem == ArchiveMode)
+        var revision = current.ArchiveRevision;
+        if (cachedReport == null || auditedArchiveRevision != revision)
         {
-            Status.Text = "Reading stored archives…";
-            var archives = await Task.Run(current.ListArchiveStatuses);
-            Status.Text = archives.Count switch
-            {
-                0 => "No stored archives.",
-                1 => "1 stored archive",
-                _ => $"{archives.Count} stored archives"
-            };
-            AutomationProperties.SetName(ReportList, "Stored archives");
-            ReportList.ItemsSource = archives;
-            ReportList.Visibility = Visibility.Visible;
+            Status.Text = "Loading...";
+            var fresh = await Task.Run(current.Audit);
+            AuditArchives.ItemsSource = fresh.Archives;
+            AuditFindings.ItemsSource = fresh.MissingFiles.Select(path => $"Missing — {path}")
+                .Concat(fresh.ExtraFiles.Select(path => $"Extra — {path}")).ToArray();
+            cachedReport = fresh;
+            auditedArchiveRevision = revision;
         }
-        else
+        var report = cachedReport;
+        Status.Text = report.ArchivesChecked == 0
+            ? (report.UnreadableArchives.Count == 0 ? "" : "No readable archives to audit.")
+            : $"{report.ArchivesChecked} {(report.ArchivesChecked == 1 ? "archive" : "archives")} checked · {report.MissingFiles.Count} missing · {report.ExtraFiles.Count} extra";
+        if (report.UnreadableArchives.Count > 0)
         {
-            Status.Text = "Checking installed files against stored archives…";
-            var report = await Task.Run(current.Audit);
-            Status.Text = report.ArchivesChecked == 0
-                ? (report.UnreadableArchives.Count == 0 ? "No stored archives to audit." : "No readable archives to audit.")
-                : $"{report.ArchivesChecked} {(report.ArchivesChecked == 1 ? "archive" : "archives")} checked · {report.MissingFiles.Count} missing · {report.ExtraFiles.Count} extra";
-            if (report.UnreadableArchives.Count > 0)
-            {
-                IssueText.Text = $"Audit incomplete. Could not read {string.Join(", ", report.UnreadableArchives)}.";
-                BatchIssues.Visibility = Visibility.Visible;
-            }
-            AuditArchives.ItemsSource = report.Archives;
-            AuditFindings.ItemsSource = report.MissingFiles.Select(path => $"Missing — {path}")
-                .Concat(report.ExtraFiles.Select(path => $"Extra — {path}")).ToArray();
-            AuditPane.Visibility = Visibility.Visible;
+            IssueText.Text = $"Audit incomplete. Could not read {string.Join(", ", report.UnreadableArchives)}.";
+            BatchIssues.Visibility = Visibility.Visible;
         }
+        AuditPane.Visibility = Visibility.Visible;
     }
 
     private async void Browse(object sender, RoutedEventArgs e) => await Run(async () =>
@@ -310,8 +305,7 @@ public sealed partial class MainWindow : Window
     {
         int total = paths.Count + (dropIssues?.Count ?? 0);
         if (total == 0) return;
-        bool archiveOnly = ModeSelector.SelectedItem == ArchiveMode;
-        if (total == 1 && !archiveOnly)
+        if (total == 1 && !ShowingReport)
         {
             if (paths.Count == 0) { ClearReview(dropIssues![0]); return; }
             ArchivePath.Text = paths[0];
@@ -323,7 +317,7 @@ public sealed partial class MainWindow : Window
 
         var imported = new List<ImportedArchive>();
         var issues = dropIssues ?? [];
-        ArchivePath.Text = archiveOnly && paths.Count == 1 ? paths[0] : "";
+        ArchivePath.Text = ShowingReport && paths.Count == 1 ? paths[0] : "";
         ClearReview("");
         for (int i = 0; i < paths.Count; i++)
         {
@@ -332,11 +326,12 @@ public sealed partial class MainWindow : Window
             try { imported.Add(await Task.Run(() => library!.Import(path))); }
             catch (Exception error) { issues.Add($"{Path.GetFileName(path)} — Import failed. {error.Message}"); }
         }
-        if (archiveOnly)
+        if (ShowingReport)
         {
             await ShowReport();
-            Status.Text = $"{imported.Count} of {total} imported · {Status.Text}";
-            ShowImportIssues(issues);
+            var summary = $"{imported.Count} of {total} imported";
+            Status.Text = Status.Text.Length == 0 ? summary : $"{summary} · {Status.Text}";
+            ShowIssues(issues);
             return;
         }
         batch = new(total, Mode, imported, issues);
@@ -386,14 +381,17 @@ public sealed partial class MainWindow : Window
         if (current.FailedReviews > 0) summary += $" · {current.FailedReviews} failed during review or {(uninstall ? "uninstallation" : "installation")}";
         if (current.Index < imported) summary += $" · {imported - current.Index} left for later";
         ClearReview(summary);
-        ShowImportIssues(current.Issues);
+        ShowIssues(current.Issues);
         UpdateButtons();
     }
 
-    private void ShowImportIssues(List<string> issues)
+    private void ShowIssues(IReadOnlyList<string> issues)
     {
-        IssueText.Text = string.Join(Environment.NewLine, issues);
-        BatchIssues.Visibility = issues.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (issues.Count == 0) return;
+        var message = string.Join(Environment.NewLine, issues);
+        if (BatchIssues.Visibility == Visibility.Visible) message += Environment.NewLine + IssueText.Text;
+        IssueText.Text = message;
+        BatchIssues.Visibility = Visibility.Visible;
     }
 
     private void ShowReview(Deployment deployment)
@@ -538,6 +536,7 @@ public sealed partial class MainWindow : Window
             bool uninstall = deployment.Mode == DeploymentMode.Uninstall;
             Status.Text = $"{(uninstall ? "Uninstalling" : "Installing")} {name}…";
             installing = true;
+            cachedReport = null;
             try
             {
                 await Task.Run(() => deployment.Apply(selectedInstall, selectedExtras, replaceConflicts));

@@ -45,9 +45,15 @@ public sealed class ArchiveLibrary
     private sealed record StoredManifest(Release Release, long Length, DateTime LastWriteTimeUtc)
     {
         public StoredManifest(Release release, FileInfo file) : this(release, file.Length, file.LastWriteTimeUtc) { }
+
+        private IReadOnlyList<string>? pluginConfigs;
+        public IReadOnlyList<string> PluginConfigs(string archivePath) =>
+            pluginConfigs ??= InstalledPlugin.ReadArchiveConfigs(Release with { Archive = archivePath });
     }
 
     private readonly Dictionary<string, StoredManifest> manifests = new(GamePaths.Comparer);
+    private int archiveRevision;
+    public int ArchiveRevision => Volatile.Read(ref archiveRevision);
     public string Game { get; }
     public IReadOnlyList<string> UnreadableArchives { get; }
 
@@ -79,6 +85,7 @@ public sealed class ArchiveLibrary
         lock (manifests)
         {
             File.Delete(path);
+            Interlocked.Increment(ref archiveRevision);
             manifests.Remove(name);
         }
     }
@@ -87,7 +94,8 @@ public sealed class ArchiveLibrary
 
     public IReadOnlyList<StoredArchive> ListArchiveStatuses() => CompareArchives(new(GamePaths.Comparer));
 
-    private List<StoredArchive> CompareArchives(Dictionary<string, InstalledFile> installed, HashSet<string>? modFolders = null)
+    private List<StoredArchive> CompareArchives(Dictionary<string, InstalledFile> installed,
+        Action<FileInfo, StoredManifest, ArchiveStatus>? onCompared = null)
     {
         var archives = new List<StoredArchive>();
         foreach (var file in StoredFiles())
@@ -98,7 +106,6 @@ public sealed class ArchiveLibrary
                 continue;
             }
             var release = manifest.Release;
-            modFolders?.UnionWith(release.Folders.Where(GamePaths.IsCleanupFolder));
             int present = 0, matching = 0;
             bool unavailable = false;
             foreach (var (path, expected) in release.Files)
@@ -114,6 +121,7 @@ public sealed class ArchiveLibrary
                 present == 0 ? ArchiveStatus.Uninstalled :
                 matching == release.Files.Count ? ArchiveStatus.Installed : ArchiveStatus.PartiallyInstalled;
             archives.Add(new(file.Name, status));
+            onCompared?.Invoke(file, manifest, status);
         }
         return archives;
     }
@@ -135,8 +143,18 @@ public sealed class ArchiveLibrary
     {
         var installed = new Dictionary<string, InstalledFile>(GamePaths.Comparer);
         var modFolders = new HashSet<string>(GamePaths.Comparer);
-        var archives = CompareArchives(installed, modFolders);
-        var missing = installed.Where(pair => pair.Value.Missing).Select(pair => pair.Key).Order(GamePaths.Comparer).ToArray();
+        var missing = new SortedSet<string>(GamePaths.Comparer);
+        var uninstalled = new List<(string Path, StoredManifest Manifest)>();
+        var archives = CompareArchives(installed, (file, manifest, status) =>
+        {
+            if (status == ArchiveStatus.Uninstalled)
+                uninstalled.Add((file.FullName, manifest));
+            if (status is ArchiveStatus.Installed or ArchiveStatus.PartiallyInstalled)
+            {
+                missing.UnionWith(manifest.Release.Files.Keys.Where(path => installed[path].Missing));
+                modFolders.UnionWith(manifest.Release.Folders.Where(GamePaths.IsCleanupFolder));
+            }
+        });
         var extra = new List<string>();
         foreach (var folder in modFolders)
         {
@@ -144,9 +162,11 @@ public sealed class ArchiveLibrary
             if (Directory.Exists(path)) ScanFolder(path);
             else if (File.Exists(path) && !installed.ContainsKey(folder)) extra.Add(folder);
         }
+        var unreadable = archives.Where(a => a.Status == ArchiveStatus.UnreadableArchive).Select(a => a.Name).ToList();
+        if (uninstalled.Count > 0)
+            extra.AddRange(FindUninstalledConfigs(uninstalled, installed, unreadable));
         extra.Sort(GamePaths.Comparer);
-        var unreadable = archives.Where(a => a.Status == ArchiveStatus.UnreadableArchive).Select(a => a.Name).ToArray();
-        return new(archives.Count - unreadable.Length, missing, extra, unreadable) { Archives = archives };
+        return new(archives.Count - unreadable.Count, missing.ToArray(), extra, unreadable) { Archives = archives };
 
         void ScanFolder(string directory)
         {
@@ -159,6 +179,31 @@ public sealed class ArchiveLibrary
                 else if (!installed.ContainsKey(relative) && !GamePaths.IsLicenseFile(relative)) extra.Add(relative);
             }
         }
+    }
+
+    private IEnumerable<string> FindUninstalledConfigs(List<(string Path, StoredManifest Manifest)> uninstalled,
+        Dictionary<string, InstalledFile> installed, List<string> unreadable)
+    {
+        var folder = GamePaths.Target(Game, "BepInEx/config");
+        if (!Directory.Exists(folder)) return [];
+        var configs = Directory.EnumerateFiles(folder, "*.cfg")
+            .Select(path => "BepInEx/config/" + Path.GetFileName(path))
+            .Where(path => !installed.ContainsKey(path)).ToHashSet(GamePaths.Comparer);
+        if (configs.Count == 0) return [];
+
+        var candidates = new HashSet<string>(GamePaths.Comparer);
+        foreach (var (path, manifest) in uninstalled)
+        {
+            try { candidates.UnionWith(manifest.PluginConfigs(path)); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                InvalidDataException or SharpCompressException or NotSupportedException)
+            {
+                unreadable.Add(Path.GetFileName(path));
+            }
+        }
+        candidates.IntersectWith(configs);
+        InstalledPlugin.ExcludeInstalledConfigs(Game, candidates);
+        return candidates;
     }
 
     public Deployment Preview(string archive, DeploymentMode mode = DeploymentMode.Install) => Import(archive).Preview(mode);
@@ -202,7 +247,12 @@ public sealed class ArchiveLibrary
                         source.CopyTo(copy);
                     }
                     var copied = new StoredManifest(release, new FileInfo(temporary));
-                    try { File.Move(temporary, destination); return (name, copied); }
+                    try
+                    {
+                        File.Move(temporary, destination);
+                        Interlocked.Increment(ref archiveRevision);
+                        return (name, copied);
+                    }
                     catch (IOException) when (File.Exists(destination) || Directory.Exists(destination))
                     {
                         // Another import claimed this name. Compare its completed copy below.

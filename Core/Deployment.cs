@@ -132,14 +132,13 @@ public sealed class Deployment
         // A config can be selected independently of its DLL, like other optional extras.
         var sources = configSources ?? changes.Where(c => c.State is FileState.Different or FileState.Remove
                 or FileState.RemoveModified or FileState.ExtraFile)
-            .Select(c => c.Path).Where(path => GamePaths.Under(path, "BepInEx/plugins") &&
-                path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
+            .Select(c => c.Path).Where(InstalledPlugin.IsPluginDll);
         var configs = new HashSet<string>(GamePaths.Comparer);
         foreach (var dll in sources.Distinct(GamePaths.Comparer).Order(GamePaths.Comparer).ToArray())
         {
             foreach (var plugin in InstalledPlugin.Read(game, dll))
             {
-                var relative = $"BepInEx/config/{plugin.Id}.cfg";
+                var relative = plugin.ConfigPath;
                 if ((selectedExtras != null && !selectedExtras.Contains(relative)) ||
                     release.Files.ContainsKey(relative) || release.Folders.Contains(relative) || !configs.Add(relative)) continue;
                 var path = GamePaths.Target(game, relative);
