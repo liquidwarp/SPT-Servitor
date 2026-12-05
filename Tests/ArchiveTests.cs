@@ -87,6 +87,49 @@ public sealed class ArchiveTests
     }
 
     [Fact]
+    public void ArchiveStatusTracksMissingModifiedAndVersionSpecificFiles()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        var first = library.Import(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [1], [Workspace.Server] = [2] }));
+        var other = library.Import(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [3] }));
+        var firstName = Path.GetFileName(first.Path);
+        var otherName = Path.GetFileName(other.Path);
+        Assert.All(library.ListArchiveStatuses(), row => Assert.Equal(ArchiveStatus.Uninstalled, row.Status));
+        first.Preview().Apply([Workspace.Client], []);
+        Assert.All(library.Audit().Archives, row => Assert.Equal(ArchiveStatus.PartiallyInstalled, row.Status));
+        first.Preview().Apply();
+        w.Write("BepInEx/plugins/Fixture/local.txt", "extra");
+        var report = library.Audit();
+        Assert.Contains(new StoredArchive(firstName, ArchiveStatus.Installed), report.Archives);
+        Assert.Contains(new StoredArchive(otherName, ArchiveStatus.PartiallyInstalled), report.Archives);
+        Assert.Single(report.ExtraFiles);
+
+        using (File.Open(Path.Combine(w.Game, Workspace.Server), FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.Contains(new StoredArchive(firstName, ArchiveStatus.StatusUnavailable), library.ListArchiveStatuses());
+        first.Preview(DeploymentMode.Uninstall).Apply();
+        Assert.All(library.Audit().Archives, row => Assert.Equal(ArchiveStatus.Uninstalled, row.Status));
+    }
+
+    [Fact]
+    public void DeletingAStoredCopyUpdatesAuditAndArchiveMatching()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        var source = w.Zip(w.Payload());
+        var name = Path.GetFileName(source);
+        library.Preview(source).Apply();
+        Assert.Equal(new StoredArchive(name, ArchiveStatus.Installed), Assert.Single(library.Audit().Archives));
+        Assert.Throws<ArgumentException>(() => library.DeleteStoredArchive("../" + name));
+        Assert.Throws<ArgumentException>(() => library.DeleteStoredArchive(source));
+        library.DeleteStoredArchive(name);
+        Assert.Empty(library.Audit().Archives);
+        Assert.True(File.Exists(source));
+        Assert.True(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+        Assert.Empty(library.Preview(w.Zip(w.Payload())).ArchiveMatches);
+    }
+
+    [Fact]
     public void ArchiveListAndAuditReflectTheCurrentStoredCopies()
     {
         using var w = new Workspace();

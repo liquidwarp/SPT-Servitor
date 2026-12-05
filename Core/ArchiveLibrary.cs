@@ -3,8 +3,25 @@ using SharpCompress.Common;
 namespace Servitor.Core;
 
 public sealed record ArchiveMatch(string Name, int Unchanged, int Changed, bool SameFiles);
+public enum ArchiveStatus { Installed, PartiallyInstalled, Uninstalled, UnreadableArchive, StatusUnavailable }
+
+public sealed record StoredArchive(string Name, ArchiveStatus Status)
+{
+    public string StatusText => Status switch
+    {
+        ArchiveStatus.PartiallyInstalled => "Partially installed",
+        ArchiveStatus.UnreadableArchive => "Unreadable archive",
+        ArchiveStatus.StatusUnavailable => "Status unavailable",
+        _ => Status.ToString()
+    };
+    public override string ToString() => Name;
+}
+
 public sealed record AuditReport(int ArchivesChecked, IReadOnlyList<string> MissingFiles,
-    IReadOnlyList<string> ExtraFiles, IReadOnlyList<string> UnreadableArchives);
+    IReadOnlyList<string> ExtraFiles, IReadOnlyList<string> UnreadableArchives)
+{
+    public IReadOnlyList<StoredArchive> Archives { get; init; } = [];
+}
 
 public sealed class ImportedArchive
 {
@@ -50,34 +67,86 @@ public sealed class ArchiveLibrary
 
     public IReadOnlyList<string> ListArchives() => StoredFiles().Select(file => file.Name).ToArray();
 
-    public AuditReport Audit()
+    public string StoredArchivePath(string name)
     {
-        var expected = new HashSet<string>(GamePaths.Comparer);
-        var modFolders = new HashSet<string>(GamePaths.Comparer);
-        var unreadable = new List<string>();
-        int checkedArchives = 0;
+        if (Path.GetFileName(name) != name) throw new ArgumentException("Select a stored archive filename.", nameof(name));
+        return GamePaths.Target(Game, $"{Deployment.ArchivesFolder}/{name}");
+    }
+
+    public void DeleteStoredArchive(string name)
+    {
+        var path = StoredArchivePath(name);
+        lock (manifests)
+        {
+            File.Delete(path);
+            manifests.Remove(name);
+        }
+    }
+
+    private readonly record struct InstalledFile(bool Missing, FileFingerprint? Fingerprint);
+
+    public IReadOnlyList<StoredArchive> ListArchiveStatuses() => CompareArchives(new(GamePaths.Comparer));
+
+    private List<StoredArchive> CompareArchives(Dictionary<string, InstalledFile> installed, HashSet<string>? modFolders = null)
+    {
+        var archives = new List<StoredArchive>();
         foreach (var file in StoredFiles())
         {
             if (ReadStoredManifest(file) is not { } manifest)
             {
-                unreadable.Add(file.Name);
+                archives.Add(new(file.Name, ArchiveStatus.UnreadableArchive));
                 continue;
             }
-            checkedArchives++;
-            expected.UnionWith(manifest.Release.Files.Keys);
-            modFolders.UnionWith(manifest.Release.Folders.Where(GamePaths.IsCleanupFolder));
+            var release = manifest.Release;
+            modFolders?.UnionWith(release.Folders.Where(GamePaths.IsCleanupFolder));
+            int present = 0, matching = 0;
+            bool unavailable = false;
+            foreach (var (path, expected) in release.Files)
+            {
+                if (!installed.TryGetValue(path, out var actual))
+                    installed[path] = actual = CheckInstalledFile(path);
+                if (actual.Missing) continue;
+                present++;
+                if (actual.Fingerprint == null) unavailable = true;
+                else if (actual.Fingerprint == expected) matching++;
+            }
+            var status = unavailable ? ArchiveStatus.StatusUnavailable :
+                present == 0 ? ArchiveStatus.Uninstalled :
+                matching == release.Files.Count ? ArchiveStatus.Installed : ArchiveStatus.PartiallyInstalled;
+            archives.Add(new(file.Name, status));
         }
+        return archives;
+    }
 
-        var missing = expected.Where(path => !File.Exists(GamePaths.Target(Game, path))).Order(GamePaths.Comparer).ToArray();
+    private InstalledFile CheckInstalledFile(string relative)
+    {
+        try
+        {
+            var path = GamePaths.Target(Game, relative);
+            if (File.GetAttributes(path).HasFlag(FileAttributes.Directory)) return new(true, null);
+            return new(false, FileFingerprint.Read(path));
+        }
+        catch (FileNotFoundException) { return new(true, null); }
+        catch (DirectoryNotFoundException) { return new(true, null); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return new(false, null); }
+    }
+
+    public AuditReport Audit()
+    {
+        var installed = new Dictionary<string, InstalledFile>(GamePaths.Comparer);
+        var modFolders = new HashSet<string>(GamePaths.Comparer);
+        var archives = CompareArchives(installed, modFolders);
+        var missing = installed.Where(pair => pair.Value.Missing).Select(pair => pair.Key).Order(GamePaths.Comparer).ToArray();
         var extra = new List<string>();
         foreach (var folder in modFolders)
         {
             var path = GamePaths.Target(Game, folder);
             if (Directory.Exists(path)) ScanFolder(path);
-            else if (File.Exists(path) && !expected.Contains(folder)) extra.Add(folder);
+            else if (File.Exists(path) && !installed.ContainsKey(folder)) extra.Add(folder);
         }
         extra.Sort(GamePaths.Comparer);
-        return new(checkedArchives, missing, extra, unreadable);
+        var unreadable = archives.Where(a => a.Status == ArchiveStatus.UnreadableArchive).Select(a => a.Name).ToArray();
+        return new(archives.Count - unreadable.Length, missing, extra, unreadable) { Archives = archives };
 
         void ScanFolder(string directory)
         {
@@ -87,7 +156,7 @@ public sealed class ArchiveLibrary
                 if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
                     throw new IOException($"Linked paths are unsupported: {relative}");
                 if (entry is DirectoryInfo) ScanFolder(entry.FullName);
-                else if (!expected.Contains(relative) && !GamePaths.IsLicenseFile(relative)) extra.Add(relative);
+                else if (!installed.ContainsKey(relative) && !GamePaths.IsLicenseFile(relative)) extra.Add(relative);
             }
         }
     }
