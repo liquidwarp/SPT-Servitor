@@ -354,6 +354,14 @@ try {
     if ($matchingToggle.Current.ToggleState -ne 'Off') { throw 'Select all checked an identical file.' }
     Invoke-Control $window 'Install'
     $null = Wait-For 'remaining file installed' { Named $window $complete }
+    if ($FromGameFolder) {
+        (Named $window 'Archives mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $null = Wait-For 'partial status for the previous archive' { Named $window 'Partial' }
+        $null = Wait-For 'modified file in audit findings' {
+            Named $window ('Modified ' + [char]0x2014 + ' BepInEx/plugins/Fixture/Client.dll (differs from previous.zip)')
+        }
+        (Named $window 'Install mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
     Import-Archive
     $null = Wait-For 'matching file skipped' { Named $window ('Skip ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
     Invoke-Control $window 'Skip'

@@ -267,6 +267,7 @@ public sealed partial class MainWindow : Window
             var fresh = await Task.Run(current.Audit);
             AuditArchives.ItemsSource = fresh.Archives;
             AuditFindings.ItemsSource = fresh.MissingFiles.Select(path => $"Missing — {path}")
+                .Concat(fresh.ModifiedFiles.Select(file => $"Modified — {file.Path} (differs from {file.Archive})"))
                 .Concat(fresh.ExtraFiles.Select(path => $"Extra — {path}")).ToArray();
             cachedReport = fresh;
             auditedArchiveRevision = revision;
@@ -274,7 +275,7 @@ public sealed partial class MainWindow : Window
         var report = cachedReport;
         Status.Text = report.ArchivesChecked == 0
             ? (report.UnreadableArchives.Count == 0 ? "" : "No readable archives to audit.")
-            : $"{report.ArchivesChecked} {(report.ArchivesChecked == 1 ? "archive" : "archives")} checked · {report.MissingFiles.Count} missing · {report.ExtraFiles.Count} extra";
+            : $"{report.ArchivesChecked} {(report.ArchivesChecked == 1 ? "archive" : "archives")} checked · {report.MissingFiles.Count} missing · {report.ModifiedFiles.Count} modified · {report.ExtraFiles.Count} extra";
         if (report.UnreadableArchives.Count > 0)
         {
             IssueText.Text = $"Audit incomplete. Could not read {string.Join(", ", report.UnreadableArchives)}.";

@@ -7,9 +7,12 @@ public enum ArchiveStatus { Installed, PartiallyInstalled, Uninstalled, Unreadab
 
 public sealed record StoredArchive(string Name, ArchiveStatus Status)
 {
+    public string? WarningDetail { get; init; }
+    public string StatusLabel => Status is ArchiveStatus.UnreadableArchive or ArchiveStatus.StatusUnavailable ? "⚠" : StatusText;
+    public string? WarningToolTip => WarningDetail == null ? null : $"{StatusText}\n{WarningDetail}";
     public string StatusText => Status switch
     {
-        ArchiveStatus.PartiallyInstalled => "Partially installed",
+        ArchiveStatus.PartiallyInstalled => "Partial",
         ArchiveStatus.UnreadableArchive => "Unreadable archive",
         ArchiveStatus.StatusUnavailable => "Status unavailable",
         _ => Status.ToString()
@@ -21,6 +24,7 @@ public sealed record AuditReport(int ArchivesChecked, IReadOnlyList<string> Miss
     IReadOnlyList<string> ExtraFiles, IReadOnlyList<string> UnreadableArchives)
 {
     public IReadOnlyList<StoredArchive> Archives { get; init; } = [];
+    public IReadOnlyList<(string Path, string Archive)> ModifiedFiles { get; init; } = [];
     public IReadOnlyList<string> Issues { get; init; } = [];
 }
 
@@ -62,7 +66,7 @@ public sealed class ArchiveLibrary
     {
         SevenZip.FindExecutable();
         Game = GamePaths.GameRoot(game);
-        UnreadableArchives = StoredFiles().Where(file => ReadStoredManifest(file) == null)
+        UnreadableArchives = StoredFiles().Where(file => ReadStoredManifest(file, out _) == null)
             .Select(file => file.Name).ToArray();
     }
 
@@ -91,7 +95,7 @@ public sealed class ArchiveLibrary
         }
     }
 
-    private readonly record struct InstalledFile(bool Missing, FileFingerprint? Fingerprint);
+    private readonly record struct InstalledFile(bool Missing, FileFingerprint? Fingerprint, string? ReadError = null);
 
     public IReadOnlyList<StoredArchive> ListArchiveStatuses() => CompareArchives(new(GamePaths.Comparer));
 
@@ -108,27 +112,27 @@ public sealed class ArchiveLibrary
         }
         foreach (var file in files)
         {
-            if (ReadStoredManifest(file) is not { } manifest)
+            if (ReadStoredManifest(file, out var readError) is not { } manifest)
             {
-                archives.Add(new(file.Name, ArchiveStatus.UnreadableArchive));
+                archives.Add(new(file.Name, ArchiveStatus.UnreadableArchive) { WarningDetail = readError });
                 continue;
             }
             var release = manifest.Release;
             int present = 0, matching = 0;
-            bool unavailable = false;
+            List<string>? readErrors = null;
             foreach (var (path, expected) in release.Files)
             {
                 if (!installed.TryGetValue(path, out var actual))
                     installed[path] = actual = CheckInstalledFile(path);
                 if (actual.Missing) continue;
                 present++;
-                if (actual.Fingerprint == null) unavailable = true;
+                if (actual.ReadError != null) (readErrors ??= []).Add($"{path} — {actual.ReadError}");
                 else if (actual.Fingerprint == expected) matching++;
             }
-            var status = unavailable ? ArchiveStatus.StatusUnavailable :
+            var status = readErrors != null ? ArchiveStatus.StatusUnavailable :
                 present == 0 ? ArchiveStatus.Uninstalled :
                 matching == release.Files.Count ? ArchiveStatus.Installed : ArchiveStatus.PartiallyInstalled;
-            archives.Add(new(file.Name, status));
+            archives.Add(new(file.Name, status) { WarningDetail = readErrors == null ? null : string.Join("\n", readErrors) });
             onCompared?.Invoke(file, manifest, status);
         }
         return archives;
@@ -144,7 +148,7 @@ public sealed class ArchiveLibrary
         }
         catch (FileNotFoundException) { return new(true, null); }
         catch (DirectoryNotFoundException) { return new(true, null); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return new(false, null); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return new(false, null, error.Message); }
     }
 
     public AuditReport Audit()
@@ -152,16 +156,23 @@ public sealed class ArchiveLibrary
         var installed = new Dictionary<string, InstalledFile>(GamePaths.Comparer);
         var modFolders = new HashSet<string>(GamePaths.Comparer);
         var missing = new SortedSet<string>(GamePaths.Comparer);
+        var modified = new List<(string Path, string Archive)>();
         var uninstalled = new List<(string Path, StoredManifest Manifest)>();
         var archives = CompareArchives(installed, (file, manifest, status) =>
         {
             if (status == ArchiveStatus.Uninstalled)
                 uninstalled.Add((file.FullName, manifest));
-            if (status is ArchiveStatus.Installed or ArchiveStatus.PartiallyInstalled)
+            if (status == ArchiveStatus.PartiallyInstalled)
             {
-                missing.UnionWith(manifest.Release.Files.Keys.Where(path => installed[path].Missing));
-                modFolders.UnionWith(manifest.Release.Folders.Where(GamePaths.IsCleanupFolder));
+                foreach (var (path, expected) in manifest.Release.Files)
+                {
+                    var actual = installed[path];
+                    if (actual.Missing) missing.Add(path);
+                    else if (actual.Fingerprint != expected) modified.Add((path, file.Name));
+                }
             }
+            if (status is ArchiveStatus.Installed or ArchiveStatus.PartiallyInstalled)
+                modFolders.UnionWith(manifest.Release.Folders.Where(GamePaths.IsCleanupFolder));
         });
         var extra = new List<string>();
         var issues = new SortedSet<string>(GamePaths.Comparer);
@@ -175,7 +186,12 @@ public sealed class ArchiveLibrary
         if (uninstalled.Count > 0)
             extra.AddRange(FindUninstalledConfigs(uninstalled, installed, unreadable, issues));
         extra.Sort(GamePaths.Comparer);
-        return new(archives.Count - unreadable.Count, missing.ToArray(), extra, unreadable) { Archives = archives, Issues = issues.ToArray() };
+        return new(archives.Count - unreadable.Count, missing.ToArray(), extra, unreadable)
+        {
+            Archives = archives,
+            ModifiedFiles = modified.OrderBy(file => file.Path, GamePaths.Comparer).ToArray(),
+            Issues = issues.ToArray()
+        };
     }
 
     private void VisitAuditFiles(string relative, bool recursive, Action<string> visitFile, Action<string> skipped)
@@ -293,7 +309,7 @@ public sealed class ArchiveLibrary
                         file.Refresh();
                     }
                 }
-                if (file.Exists && ReadStoredManifest(file) is { } stored && release.SamePayload(stored.Release))
+                if (file.Exists && ReadStoredManifest(file, out _) is { } stored && release.SamePayload(stored.Release))
                     return (name, stored);
 
                 var ending = $"-{n}{extension}";
@@ -306,8 +322,9 @@ public sealed class ArchiveLibrary
         finally { if (temporary != null) File.Delete(temporary); }
     }
 
-    private StoredManifest? ReadStoredManifest(FileInfo file)
+    private StoredManifest? ReadStoredManifest(FileInfo file, out string? readError)
     {
+        readError = null;
         try
         {
             GamePaths.CheckLinks(file.FullName);
@@ -328,6 +345,7 @@ public sealed class ArchiveLibrary
             InvalidDataException or SharpCompressException or NotSupportedException)
         {
             lock (manifests) manifests.Remove(file.Name);
+            readError = error.Message;
             return null;
         }
     }

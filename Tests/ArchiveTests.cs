@@ -106,10 +106,16 @@ public sealed class ArchiveTests
         var report = library.Audit();
         Assert.Contains(new StoredArchive(firstName, ArchiveStatus.Installed), report.Archives);
         Assert.Contains(new StoredArchive(otherName, ArchiveStatus.PartiallyInstalled), report.Archives);
+        Assert.Equal([(Workspace.Client, otherName)], report.ModifiedFiles);
         Assert.Single(report.ExtraFiles);
 
         using (File.Open(Path.Combine(w.Game, Workspace.Server), FileMode.Open, FileAccess.Read, FileShare.None))
-            Assert.Contains(new StoredArchive(firstName, ArchiveStatus.StatusUnavailable), library.ListArchiveStatuses());
+        {
+            var locked = Assert.Single(library.ListArchiveStatuses(), row => row.Name == firstName);
+            Assert.Equal(ArchiveStatus.StatusUnavailable, locked.Status);
+            Assert.Equal("⚠", locked.StatusLabel);
+            Assert.Contains(Workspace.Server, locked.WarningToolTip);
+        }
         first.Preview(DeploymentMode.Uninstall).Apply();
         Assert.All(library.Audit().Archives, row => Assert.Equal(ArchiveStatus.Uninstalled, row.Status));
     }
@@ -145,6 +151,9 @@ public sealed class ArchiveTests
         Assert.Equal(["A.zip", "b.zip"], library.ListArchives());
         var report = library.Audit();
         Assert.Equal(["A.zip"], report.UnreadableArchives);
+        var damaged = Assert.Single(report.Archives, row => row.Name == "A.zip");
+        Assert.Equal("⚠", damaged.StatusLabel);
+        Assert.False(string.IsNullOrWhiteSpace(damaged.WarningDetail));
         Assert.Empty(report.MissingFiles);
 
         File.Delete(second);

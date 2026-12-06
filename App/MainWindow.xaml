@@ -19,7 +19,9 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
-                        <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Foreground="{ThemeResource ConsoleMuted}"/>
+                        <TextBlock Grid.Column="1" Text="{x:Bind StatusLabel}" Foreground="{ThemeResource ConsoleMuted}"
+                                   ToolTipService.ToolTip="{x:Bind WarningToolTip}" AutomationProperties.Name="{x:Bind StatusText}"
+                                   AutomationProperties.HelpText="{x:Bind WarningDetail}"/>
                     </Grid>
                 </DataTemplate>
                 <DataTemplate x:Key="PreviewTemplate" x:DataType="local:PreviewRow">
@@ -142,7 +144,13 @@
                                     <TextBlock Text="Audit findings" Style="{StaticResource PaneTitle}"/>
                                 </Grid>
                                 <ListView x:Name="AuditFindings" Grid.Row="1" AutomationProperties.Name="Audit findings"
-                                          SelectionMode="None" ItemContainerStyle="{StaticResource PreviewItem}"/>
+                                          SelectionMode="None" ItemContainerStyle="{StaticResource PreviewItem}">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
                                 <TextBlock x:Name="EmptyFindings" Grid.Row="1" Margin="12" Foreground="{ThemeResource ConsoleMuted}"
                                            IsHitTestVisible="False" Text="No findings to display."/>
                             </Grid>
