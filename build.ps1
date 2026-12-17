@@ -3,13 +3,18 @@ param(
     [switch]$Test,
     [ValidateSet('Debug','Release')][string]$Configuration = 'Release',
     [switch]$Install,
-    [string]$InstallPath = 'D:\SPT\5.0 BE 48982-0208cf7-20261203',
+    [string]$InstallPath,
     [switch]$PackageRelease
 )
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     if ($Install) {
+        if (-not $PSBoundParameters.ContainsKey('InstallPath')) {
+            $InstallPath = dotnet msbuild "$PSScriptRoot\Directory.Build.props" -getProperty:SPTPath
+            if ($LASTEXITCODE -ne 0) { throw "Could not read SPTPath from MSBuild. $InstallPath" }
+        }
+        if (-not $InstallPath) { throw 'Pass -InstallPath or define SPTPath in SPT.5.0.local.props above the repository.' }
         if (!(Test-Path -LiteralPath $InstallPath -PathType Container)) {
             throw "Install directory does not exist: '$InstallPath'."
         }
@@ -40,6 +45,11 @@ try {
         Write-Host "Packaged $archive"
     }
     if ($Install) {
+        if (-not $PSBoundParameters.ContainsKey('InstallPath')) {
+            $InstallPath = dotnet msbuild "$PSScriptRoot\Directory.Build.props" -getProperty:SPTPath
+            if ($LASTEXITCODE -ne 0) { throw "Could not read SPTPath from MSBuild. $InstallPath" }
+        }
+        if (-not $InstallPath) { throw 'Pass -InstallPath or define SPTPath in SPT.5.0.local.props above the repository.' }
         $destination = Join-Path $installRoot 'Servitor.exe'
         $staging = Join-Path $installRoot ('.Servitor-' + [guid]::NewGuid().ToString('N') + '.tmp')
         try {

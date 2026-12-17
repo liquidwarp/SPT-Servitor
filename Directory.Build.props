@@ -1,5 +1,10 @@
 <Project>
   <PropertyGroup>
+    <_SPTLocalProps>$([MSBuild]::GetPathOfFileAbove('SPT.5.0.local.props'))</_SPTLocalProps>
+  </PropertyGroup>
+  <Import Project="$(_SPTLocalProps)" Condition="'$(SPTPath)' == '' and '$(_SPTLocalProps)' != ''" />
+
+  <PropertyGroup>
     <Version>1.0.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
