@@ -49,6 +49,10 @@ public sealed class Deployment
     public DeploymentMode Mode { get; }
     public bool HasActions { get; }
     public bool RequiresCleanup => Changes.Any(c => c.RequiredRemoval);
+    public bool SkipServerModsByDefault { get; }
+
+    public bool SelectedByDefault(Change change) => change.CanSelect && !change.OptionalExtra &&
+        !(SkipServerModsByDefault && GamePaths.IsServerMod(change.BlockingInstallPath ?? change.Path));
 
     private Deployment(string game, Release release, List<Change> changes, IReadOnlyList<ArchiveMatch> matches, DeploymentMode mode)
     {
@@ -58,6 +62,9 @@ public sealed class Deployment
         ArchiveMatches = matches;
         Changes = changes.OrderBy(c => c.Path, GamePaths.Comparer).ThenBy(c => c.State).ToArray();
         HasActions = changes.Any(c => c.CanSelect);
+        SkipServerModsByDefault = mode == DeploymentMode.Install &&
+            changes.Any(c => !c.Extra && c.CanSelect && GamePaths.IsServerMod(c.Path)) &&
+            !File.Exists(Path.Combine(game, "SPT_Runtime", "SPT.Server.exe"));
         State = changes.All(c => c.State is FileState.New or FileState.NewDirectory or FileState.NewEmptyDirectory or FileState.Missing) ? InstallState.New :
             changes.All(c => c.State is FileState.Matching or FileState.Remove or FileState.RemoveEmptyDirectory) ? InstallState.Matching : InstallState.Partial;
     }

@@ -5,6 +5,47 @@ namespace Servitor.Tests;
 
 public sealed class LifecycleTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InstallDefaultsFollowTheServerExecutableAndIncludeLinkedBlockers(bool fullInstall)
+    {
+        using var w = new Workspace();
+        if (fullInstall) w.Write("SPT_Runtime/SPT.Server.exe", "server");
+        const string folder = "spt_runtime/User/Mods/Fixture/templates";
+        const string other = "SPT_Runtime/user/mods-other/file";
+        var payload = w.Payload();
+        payload[folder + "/"] = [];
+        payload[other] = [4];
+        var blocker = w.Write(Workspace.Server + "/old", "previous");
+        var extra = w.Write(Workspace.Preset, "local");
+        var archive = w.Zip(payload);
+        var install = w.Review(archive);
+        Assert.Equal(!fullInstall, install.SkipServerModsByDefault);
+        var selected = install.Changes.Where(install.SelectedByDefault).ToArray();
+        Assert.Contains(selected, c => c.Path == Workspace.Client);
+        Assert.Contains(selected, c => c.Path == other);
+        Assert.DoesNotContain(selected, c => c.OptionalExtra);
+        Assert.Equal(fullInstall, selected.Any(c => c.Path == folder));
+        Assert.Equal(fullInstall, selected.Any(c => c.Path == Workspace.Server && !c.Extra));
+        Assert.Equal(fullInstall, selected.Any(c => c.RequiredRemoval));
+        var paths = selected.Where(c => !c.Extra).Select(c => c.Path).ToArray();
+        Assert.True(install.RequiredBlockers(paths).SetEquals(selected.Where(c => c.RequiredRemoval).Select(c => c.Path)));
+        install.Apply(paths, [], replaceConflicts: fullInstall);
+        Assert.Equal(!fullInstall, File.Exists(blocker));
+        if (!fullInstall)
+        {
+            var manual = w.Review(archive);
+            Assert.True(manual.SkipServerModsByDefault);
+            manual.Apply([Workspace.Server], [], replaceConflicts: true);
+        }
+        Assert.True(File.Exists(extra));
+        var uninstall = Deployment.Preview(w.Game, archive, DeploymentMode.Uninstall);
+        Assert.False(uninstall.SkipServerModsByDefault);
+        Assert.Contains(uninstall.Changes, c => c.Path == Workspace.Server && uninstall.SelectedByDefault(c));
+        Assert.DoesNotContain(uninstall.Changes, c => c.OptionalExtra && uninstall.SelectedByDefault(c));
+    }
+
     [Fact]
     public void UninstallReviewsModifiedAndAbsentFilesAndOffersScopedCleanup()
     {

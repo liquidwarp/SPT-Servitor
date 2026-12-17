@@ -3,7 +3,7 @@ using Servitor.Core;
 
 namespace Servitor;
 
-public sealed partial class PreviewRow(Change change) : INotifyPropertyChanged
+public sealed partial class PreviewRow(Change change, bool selected) : INotifyPropertyChanged
 {
     public Change Change { get; } = change;
     public bool CanSelect => Change.CanSelect;
@@ -22,5 +22,5 @@ public sealed partial class PreviewRow(Change change) : INotifyPropertyChanged
             PropertyChanged?.Invoke(this, new(nameof(Selected)));
             PropertyChanged?.Invoke(this, new(nameof(Label)));
         }
-    } = change.CanSelect && !change.OptionalExtra;
+    } = selected;
 }

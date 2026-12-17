@@ -97,6 +97,9 @@
                             <ScrollViewer x:Name="ArchiveNotice" Visibility="Collapsed" MaxHeight="128">
                                 <TextBlock x:Name="ArchiveMessage" Foreground="{ThemeResource ConsoleText}" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
                             </ScrollViewer>
+                            <InfoBar x:Name="ServerNotice" FontFamily="{StaticResource ContentControlThemeFontFamily}"
+                                     IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite"
+                                     Title="SPT.Server.exe was not found." Message="Server mods start unchecked. Select them only if this folder will run the server."/>
                             <InfoBar x:Name="CleanupNotice" FontFamily="{StaticResource ContentControlThemeFontFamily}"
                                      IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite"/>
                         </StackPanel>

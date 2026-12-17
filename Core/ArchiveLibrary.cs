@@ -120,31 +120,36 @@ public sealed class ArchiveLibrary
             var release = manifest.Release;
             int present = 0, matching = 0;
             List<string>? readErrors = null;
-            foreach (var (path, expected) in release.Files)
+            foreach (var (path, expected) in release.Files) ComparePath(path, expected);
+            foreach (var folder in release.EmptyFolders) ComparePath(folder, null);
+
+            void ComparePath(string path, FileFingerprint? expected)
             {
-                if (!installed.TryGetValue(path, out var actual))
-                    installed[path] = actual = CheckInstalledFile(path);
-                if (actual.Missing) continue;
+                // Separate keys when two versions require different types at the same path.
+                var key = expected == null ? path + "/" : path;
+                if (!installed.TryGetValue(key, out var actual))
+                    installed[key] = actual = CheckInstalledPath(path, folder: expected == null);
+                if (actual.Missing) return;
                 present++;
                 if (actual.ReadError != null) (readErrors ??= []).Add($"{path} — {actual.ReadError}");
                 else if (actual.Fingerprint == expected) matching++;
             }
             var status = readErrors != null ? ArchiveStatus.StatusUnavailable :
                 present == 0 ? ArchiveStatus.Uninstalled :
-                matching == release.Files.Count ? ArchiveStatus.Installed : ArchiveStatus.PartiallyInstalled;
+                matching == release.Files.Count + release.EmptyFolders.Count ? ArchiveStatus.Installed : ArchiveStatus.PartiallyInstalled;
             archives.Add(new(file.Name, status) { WarningDetail = readErrors == null ? null : string.Join("\n", readErrors) });
             onCompared?.Invoke(file, manifest, status);
         }
         return archives;
     }
 
-    private InstalledFile CheckInstalledFile(string relative)
+    private InstalledFile CheckInstalledPath(string relative, bool folder)
     {
         try
         {
             var path = GamePaths.Target(Game, relative);
-            if (File.GetAttributes(path).HasFlag(FileAttributes.Directory)) return new(true, null);
-            return new(false, FileFingerprint.Read(path));
+            if (File.GetAttributes(path).HasFlag(FileAttributes.Directory) != folder) return new(true, null);
+            return new(false, folder ? null : FileFingerprint.Read(path));
         }
         catch (FileNotFoundException) { return new(true, null); }
         catch (DirectoryNotFoundException) { return new(true, null); }
@@ -170,6 +175,8 @@ public sealed class ArchiveLibrary
                     if (actual.Missing) missing.Add(path);
                     else if (actual.Fingerprint != expected) modified.Add((path, file.Name));
                 }
+                foreach (var folder in manifest.Release.EmptyFolders)
+                    if (installed[folder + "/"].Missing) missing.Add(folder + "/");
             }
             if (status is ArchiveStatus.Installed or ArchiveStatus.PartiallyInstalled)
                 modFolders.UnionWith(manifest.Release.Folders.Where(GamePaths.IsCleanupFolder));
@@ -309,7 +316,9 @@ public sealed class ArchiveLibrary
                         file.Refresh();
                     }
                 }
-                if (file.Exists && ReadStoredManifest(file, out _) is { } stored && release.SamePayload(stored.Release))
+                // A replacement can preserve the original length and timestamp. Only skip copying
+                // when we can confirm the payload currently stored at this name.
+                if (file.Exists && ReadStoredManifest(file, out _, useCache: false) is { } stored && release.SamePayload(stored.Release))
                     return (name, stored);
 
                 var ending = $"-{n}{extension}";
@@ -322,14 +331,14 @@ public sealed class ArchiveLibrary
         finally { if (temporary != null) File.Delete(temporary); }
     }
 
-    private StoredManifest? ReadStoredManifest(FileInfo file, out string? readError)
+    private StoredManifest? ReadStoredManifest(FileInfo file, out string? readError, bool useCache = true)
     {
         readError = null;
         try
         {
             GamePaths.CheckLinks(file.FullName);
             lock (manifests)
-                if (manifests.TryGetValue(file.Name, out var cached) &&
+                if (useCache && manifests.TryGetValue(file.Name, out var cached) &&
                     cached.Length == file.Length && cached.LastWriteTimeUtc == file.LastWriteTimeUtc)
                     return cached;
 

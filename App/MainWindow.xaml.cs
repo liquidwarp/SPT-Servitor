@@ -149,6 +149,7 @@ public sealed partial class MainWindow : Window
         AuditPane.Visibility = Visibility.Collapsed;
         IdlePane.Visibility = Visibility.Visible;
         ArchiveNotice.Visibility = Visibility.Collapsed;
+        ServerNotice.IsOpen = false;
         CleanupNotice.IsOpen = false;
         BatchHeading.Visibility = BatchIssues.Visibility = Visibility.Collapsed;
         Status.Text = message;
@@ -419,6 +420,7 @@ public sealed partial class MainWindow : Window
     private void ShowReview(Deployment deployment)
     {
         review = deployment;
+        ServerNotice.IsOpen = deployment.SkipServerModsByDefault;
         bool uninstall = review.Mode == DeploymentMode.Uninstall;
         OperationHeading.Text = uninstall ? "Uninstallation" : "Installation";
         AutomationProperties.SetName(Files, uninstall ? "Removal preview" : "Copy preview");
@@ -460,8 +462,8 @@ public sealed partial class MainWindow : Window
         CancelButton.Content = batch == null ? "Cancel" : "Finish review";
         installRows = review.Changes.Where(c => !c.OptionalExtra && c.State != FileState.NewDirectory)
             .OrderBy(c => c.BlockingInstallPath ?? c.Path, StringComparer.OrdinalIgnoreCase)
-            .Select(c => new PreviewRow(c)).ToArray();
-        extraRows = review.Changes.Where(c => c.OptionalExtra).Select(c => new PreviewRow(c)).ToArray();
+            .Select(c => new PreviewRow(c, deployment.SelectedByDefault(c))).ToArray();
+        extraRows = review.Changes.Where(c => c.OptionalExtra).Select(c => new PreviewRow(c, selected: false)).ToArray();
         foreach (var row in installRows) row.PropertyChanged += InstallSelectionChanged;
         foreach (var row in extraRows) row.PropertyChanged += ExtraChanged;
         Files.ItemsSource = installRows;

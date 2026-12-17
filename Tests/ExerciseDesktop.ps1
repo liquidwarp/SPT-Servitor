@@ -1,4 +1,4 @@
-param([string]$App, [string]$Game, [string]$Source, [switch]$FromGameFolder, [switch]$CloseDuringInstall, [switch]$IncompleteRollback)
+param([string]$App, [string]$Game, [string]$Source, [switch]$FromGameFolder, [switch]$CloseDuringInstall, [switch]$IncompleteRollback, [switch]$ClientOnly)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $scope = [Windows.Automation.TreeScope]::Descendants
@@ -288,7 +288,7 @@ try {
         }
         return
     }
-    if (!$CloseDuringInstall) {
+    if (!$CloseDuringInstall -and !$ClientOnly) {
         if ($FromGameFolder) { Import-Archive }
         else {
             $damaged = Join-Path (Split-Path -Parent $Source) 'Damaged.zip'
@@ -317,6 +317,24 @@ try {
     }
     Import-Archive
     $null = Wait-For 'new comparison' { Named $window 'All archive files are new.' }
+    if ($ClientOnly) {
+        $null = Wait-For 'server warning' { Named $window 'SPT.Server.exe was not found.' }
+        if ((RowToggle 'SPT_Runtime/user/mods/Fixture/Server.dll').Current.ToggleState -ne 'Off') {
+            throw 'Server file selected on a client-only target.'
+        }
+        Invoke-Control $window 'Install'
+        $complete = 'Installed ' + [IO.Path]::GetFileName($Source) + '.'
+        $null = Wait-For 'client-only installation' { Named $window $complete }
+        if ((Test-Path -LiteralPath (Join-Path $Game 'SPT_Runtime')) -or
+            !(Test-Path -LiteralPath (Join-Path $Game 'BepInEx/plugins/Fixture/Client.dll'))) {
+            throw 'Client-only defaults copied unexpected files.'
+        }
+        Import-Archive
+        Toggle-List 'ToggleInstall' 'Select all'
+        Invoke-Control $window 'Install'
+        $null = Wait-For 'explicit server installation' { Named $window $complete }
+        return
+    }
     if ($FromGameFolder) {
         $null = Wait-For 'possible update notice' { Named $window 'This archive may be an update of previous.zip. Of the shared files, 1 changed and 0 stayed the same.' }
     }

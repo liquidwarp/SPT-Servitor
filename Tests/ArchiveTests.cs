@@ -244,6 +244,33 @@ public sealed class ArchiveTests
     }
 
     [Fact]
+    public void AuditRequiresExplicitFoldersAndKeepsFileAndFolderChecksSeparate()
+    {
+        using var w = new Workspace();
+        const string folder = "BepInEx/plugins/Fixture/templates";
+        var library = new ArchiveLibrary(w.Game);
+        var first = library.Import(w.Zip(new Dictionary<string, byte[]> {
+            [Workspace.Client] = [1], [folder + "/"] = []
+        }));
+        Assert.Equal(ArchiveStatus.Uninstalled, Assert.Single(library.ListArchiveStatuses()).Status);
+        Assert.Empty(library.Audit().MissingFiles);
+
+        first.Preview().Apply([Workspace.Client], []);
+        var partial = library.Audit();
+        Assert.Equal(ArchiveStatus.PartiallyInstalled, Assert.Single(partial.Archives).Status);
+        Assert.Equal([folder + "/"], partial.MissingFiles);
+        Assert.Equal(InstallState.Partial, first.Preview().State);
+        first.Preview().Apply();
+        w.Write(folder + "/player.json", "local");
+        var other = library.Import(w.Zip(new Dictionary<string, byte[]> { [folder] = [2] }));
+        var report = library.Audit();
+        Assert.Contains(new StoredArchive(Path.GetFileName(first.Path), ArchiveStatus.Installed), report.Archives);
+        Assert.Contains(new StoredArchive(Path.GetFileName(other.Path), ArchiveStatus.Uninstalled), report.Archives);
+        Assert.Empty(report.MissingFiles);
+        Assert.Equal([folder + "/player.json"], report.ExtraFiles);
+    }
+
+    [Fact]
     public void InvalidEntriesAreRejectedBeforeStorage()
     {
         using var w = new Workspace();
@@ -298,8 +325,7 @@ public sealed class ArchiveTests
         using (var zip = System.IO.Compression.ZipFile.Open(source, System.IO.Compression.ZipArchiveMode.Update))
             zip.Comment = "Same installable files in a different package.";
         var library = new ArchiveLibrary(w.Game);
-        using (File.Open(original, FileMode.Open, FileAccess.Read, FileShare.None))
-            library.Import(source);
+        library.Import(source);
         Assert.Single(Directory.GetFiles(folder));
         Assert.Equal(first, File.ReadAllBytes(original));
 
@@ -308,8 +334,7 @@ public sealed class ArchiveTests
         library.Import(source);
         var numbered = Path.Combine(folder, "example.mod-1.zip");
         Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(numbered));
-        using (File.Open(numbered, FileMode.Open, FileAccess.Read, FileShare.None))
-            library.Import(source);
+        library.Import(source);
         Assert.Equal(2, Directory.GetFiles(folder).Length);
 
         File.Copy(w.Zip(w.Payload(true)), source, overwrite: true);
@@ -319,7 +344,24 @@ public sealed class ArchiveTests
     }
 
     [Fact]
-    public void ImportRefreshesTheManifestWhenAStoredArchiveChanges()
+    public void ImportUsesAnotherNameWhenTheCachedCopyCannotBeVerified()
+    {
+        using var w = new Workspace();
+        var source = w.Zip(w.Payload());
+        var library = new ArchiveLibrary(w.Game);
+        library.Import(source);
+        var stored = library.StoredArchivePath(Path.GetFileName(source));
+        using (File.Open(stored, FileMode.Open, FileAccess.Read, FileShare.None))
+            library.Import(source);
+        var numbered = library.StoredArchivePath(Path.GetFileNameWithoutExtension(source) + "-1.zip");
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(numbered));
+        Assert.Equal(2, library.ListArchives().Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ImportRefreshesTheManifestWhenAStoredArchiveChanges(bool preserveTimestamp)
     {
         using var w = new Workspace();
         var source = w.Zip(new Dictionary<string, byte[]> { ["a.ini"] = [1] });
@@ -327,9 +369,11 @@ public sealed class ArchiveTests
         library.Import(source);
         var folder = Path.Combine(w.Game, "Servitor/archives");
         var stored = Path.Combine(folder, Path.GetFileName(source));
+        var timestamp = File.GetLastWriteTimeUtc(stored);
         var changed = w.Zip(new Dictionary<string, byte[]> { ["a.ini"] = [2] });
+        Assert.Equal(new FileInfo(stored).Length, new FileInfo(changed).Length);
         File.Copy(changed, stored, overwrite: true);
-        File.SetLastWriteTimeUtc(stored, DateTime.UtcNow.AddDays(-1));
+        File.SetLastWriteTimeUtc(stored, preserveTimestamp ? timestamp : timestamp.AddDays(-1));
 
         var match = Assert.Single(library.Preview(source).ArchiveMatches);
         Assert.Equal(new ArchiveMatch(Path.GetFileName(source), 0, 1, false), match);

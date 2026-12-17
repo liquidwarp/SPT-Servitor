@@ -73,6 +73,7 @@ public sealed class DesktopTests
     public void ImportReviewAndInstall(bool fromGame)
     {
         using var w = new Workspace();
+        w.Write("SPT_Runtime/SPT.Server.exe", "server");
         var archive = w.Zip(w.Payload());
         if (!fromGame)
         {
@@ -107,5 +108,16 @@ public sealed class DesktopTests
         Workspace.Run("powershell.exe", args.ToArray());
         Assert.Equal(InstallState.Matching, w.Review(archive).State);
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(w.Game, "Servitor/staging")));
+    }
+
+    [Fact, Trait("Category", "Desktop")]
+    public void ClientOnlyInstallLeavesServerFilesForExplicitSelection()
+    {
+        using var w = new Workspace();
+        var archive = w.Zip(w.Payload());
+        Workspace.Run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+            Path.Combine(AppContext.BaseDirectory, "ExerciseDesktop.ps1"),
+            Environment.GetEnvironmentVariable("SERVITOR_APP")!, w.Game, archive, "-ClientOnly");
+        Assert.Equal(InstallState.Matching, w.Review(archive).State);
     }
 }
