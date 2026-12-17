@@ -179,7 +179,7 @@ public sealed class ArchiveLibrary
                     if (installed[folder + "/"].Missing) missing.Add(folder + "/");
             }
             if (status is ArchiveStatus.Installed or ArchiveStatus.PartiallyInstalled)
-                modFolders.UnionWith(manifest.Release.Folders.Where(GamePaths.IsCleanupFolder));
+                modFolders.UnionWith(manifest.Release.Folders.Where(GamePaths.IsCleanupRoot));
         });
         var extra = new List<string>();
         var issues = new SortedSet<string>(GamePaths.Comparer);

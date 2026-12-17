@@ -31,7 +31,7 @@ public static class GamePaths
         Comparer.Equals(path, "BepInEx/plugins/spt") || Under(path, "BepInEx/plugins/spt") ||
         Comparer.Equals(path, "BepInEx/plugins/sptushonka") || Under(path, "BepInEx/plugins/sptushonka");
 
-    internal static bool IsModFolder(string path)
+    private static bool IsModFolder(string path)
     {
         int slash = path.LastIndexOf('/');
         return slash >= 0 && ModRoots.Contains(path[..slash], Comparer);
@@ -40,7 +40,11 @@ public static class GamePaths
     internal static bool InsideModFolder(string path) =>
         ModRoots.Any(root => Under(path, root) && path.IndexOf('/', root.Length + 1) >= 0);
 
-    internal static bool IsCleanupFolder(string path) => IsModFolder(path) && !InStockPluginFolder(path);
+    // Scan each mod once at its root. Cleanup may also remove folders below it.
+    internal static bool IsCleanupRoot(string path) => IsModFolder(path) && !InStockPluginFolder(path);
+
+    internal static bool IsCleanupFolder(string path) =>
+        (IsModFolder(path) || InsideModFolder(path)) && !InStockPluginFolder(path);
 
     internal static string Validate(string name)
     {

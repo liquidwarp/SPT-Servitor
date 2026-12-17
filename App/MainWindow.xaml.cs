@@ -34,10 +34,11 @@ public sealed partial class MainWindow : Window
         public DeploymentMode Mode { get; } = mode;
         public List<ImportedArchive> Archives { get; } = archives;
         public List<string> Issues { get; } = issues;
-        public int Index;
         public int Applied;
         public int Skipped;
         public int FailedReviews;
+        public int Index => Applied + Skipped + FailedReviews;
+        public bool HasNext => Index + 1 < Archives.Count;
     }
 
     public MainWindow()
@@ -377,7 +378,6 @@ public sealed partial class MainWindow : Window
                 if (skipConsecutiveMatches && !deployment.HasActions)
                 {
                     current.Skipped++;
-                    current.Index++;
                     continue;
                 }
                 ShowReview(deployment);
@@ -387,7 +387,6 @@ public sealed partial class MainWindow : Window
             {
                 current.Issues.Add($"{name} — Review failed. {error.Message}");
                 current.FailedReviews++;
-                current.Index++;
                 skipConsecutiveMatches = false;
             }
         }
@@ -457,7 +456,7 @@ public sealed partial class MainWindow : Window
         SkipConsecutiveButton.Content = uninstall ? "Skip consecutive absent archives" : "Skip consecutive matches";
         ToolTipService.SetToolTip(SkipConsecutiveButton, uninstall
             ? "Stop at the next archive with files or extras to remove." : "Stop at the next archive that differs from the installation.");
-        SkipConsecutiveButton.Visibility = !review.HasActions && batch != null && batch.Index + 1 < batch.Archives.Count
+        SkipConsecutiveButton.Visibility = !review.HasActions && batch is { HasNext: true }
             ? Visibility.Visible : Visibility.Collapsed;
         CancelButton.Content = batch == null ? "Cancel" : "Finish review";
         installRows = review.Changes.Where(c => !c.OptionalExtra && c.State != FileState.NewDirectory)
@@ -528,7 +527,7 @@ public sealed partial class MainWindow : Window
         ToggleCleanup.Content = extraRows.All(r => r.Selected) ? "Deselect all" : "Select all";
         string action = review?.Mode == DeploymentMode.Uninstall ? "Uninstall" : "Install";
         InstallButton.Content = installRows.Any(r => r.Selected && r.Change.RequiredRemoval) ? "Install and replace conflicts" :
-            batch != null && batch.Index + 1 < batch.Archives.Count ? $"{action} & next" : action;
+            batch is { HasNext: true } ? $"{action} & next" : action;
         InstallButton.IsEnabled = extraRows.Any(r => r.Selected) || installRows.Any(r => r.Selected);
     }
     private void Cancel(object sender, RoutedEventArgs e)
@@ -549,7 +548,6 @@ public sealed partial class MainWindow : Window
             return;
         }
         batch.Skipped++;
-        batch.Index++;
         await ReviewNext(skipConsecutiveMatches);
     });
 
@@ -582,7 +580,6 @@ public sealed partial class MainWindow : Window
                 else
                 {
                     batch.FailedReviews++;
-                    batch.Index++;
                     FinishBatch();
                 }
                 ShowIssues([$"{name} — {error.Message}"]);
@@ -596,11 +593,7 @@ public sealed partial class MainWindow : Window
             finally { installing = false; }
             if (closeRequested) return;
             if (batch == null) ClearReview($"{(uninstall ? "Uninstalled" : "Installed")} {name}.");
-            else
-            {
-                batch.Index++;
-                await ReviewNext();
-            }
+            else await ReviewNext();
         }
     }
 }

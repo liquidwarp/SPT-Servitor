@@ -491,6 +491,21 @@ public sealed class LifecycleTests
     }
 
     [Theory]
+    [InlineData("BepInEx/plugins")]
+    [InlineData("BepInEx/plugins/spt")]
+    [InlineData("BepInEx/plugins/SPTushonka/nested")]
+    [InlineData("Tools/nested")]
+    public void InstallRejectsFileBlockersOutsideModCleanupFolders(string folder)
+    {
+        using var w = new Workspace();
+        var blocker = w.Write(folder, "keep");
+        var archive = w.Zip(new Dictionary<string, byte[]> { [$"{folder}/module.dll"] = [7] });
+        var error = Assert.Throws<IOException>(() => w.Review(archive));
+        Assert.Contains($"A file occupies the required folder: {folder}", error.Message);
+        Assert.Equal("keep", File.ReadAllText(blocker));
+    }
+
+    [Theory]
     [InlineData("spt")]
     [InlineData("SPTushonka")]
     public void PatchInStockPluginFolderPreservesStockSiblings(string folder)

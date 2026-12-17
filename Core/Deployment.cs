@@ -124,11 +124,10 @@ public sealed class Deployment
         foreach (var folder in release.Folders)
         {
             bool install = !uninstall && (installPaths == null || installPaths.Contains(folder));
-            bool modFolder = GamePaths.IsModFolder(folder);
             bool emptyFolder = release.EmptyFolders.Contains(folder);
             bool removeEmpty = uninstall && emptyFolder && (installPaths == null || installPaths.Contains(folder)) &&
-                (modFolder || GamePaths.InsideModFolder(folder)) && !GamePaths.InStockPluginFolder(folder);
-            bool scanExtras = GamePaths.IsCleanupFolder(folder) && (parents == null || parents.Contains(folder));
+                GamePaths.IsCleanupFolder(folder);
+            bool scanExtras = GamePaths.IsCleanupRoot(folder) && (parents == null || parents.Contains(folder));
             if (!install && !scanExtras && !removeEmpty) continue;
             var path = GamePaths.Target(game, folder);
             if (GamePaths.Comparer.Equals(path, release.Archive))
@@ -139,7 +138,7 @@ public sealed class Deployment
                 changes.Add(new(folder, emptyFolder ? FileState.NewEmptyDirectory : FileState.NewDirectory, null));
             if (install && File.Exists(path))
             {
-                if ((!modFolder && !GamePaths.InsideModFolder(folder)) || GamePaths.InStockPluginFolder(folder))
+                if (!GamePaths.IsCleanupFolder(folder))
                     throw new IOException($"A file occupies the required folder: {folder}");
                 AddExtraFile(folder, path, blockingInstallPath: folder);
             }
@@ -265,10 +264,9 @@ public sealed class Deployment
         {
             var configSources = selectedExtras == null ? null :
                 Changes.Where(c => c.ConfigOwner != null && selectedExtras.Contains(c.Path)).Select(c => c.ConfigOwner!.Dll);
-            var fresh = Compare(game, release, ArchiveMatches, Mode, selectedExtras, installPaths, configSources);
-            var selected = Changes.Where(c => c.OptionalExtra
-                    ? selectedExtras == null || selectedExtras.Contains(c.Path) || GamePaths.Parents(c.Path).Any(selectedExtras.Contains)
-                    : installPaths == null || installPaths.Contains(c.BlockingInstallPath ?? c.Path))
+            var fresh = Compare(game, release, ArchiveMatches, Mode,
+                selectedExtras: selectedExtras, installPaths: installPaths, configSources: configSources);
+            var selected = Changes.Where(IsSelected)
                 .Where(c => c.State is not (FileState.NewDirectory or FileState.NewEmptyDirectory) || !Directory.Exists(GamePaths.Target(game, c.Path)));
             if (!selected.SequenceEqual(fresh.Changes)) throw new IOException("Installed files changed. Import the archive again to review them.");
             if (fresh.Changes.FirstOrDefault(c => c.State == FileState.ExtraFile && c.Before == null) is { } unreadable)
@@ -276,6 +274,15 @@ public sealed class Deployment
             fresh.ApplyFiles();
         }
         finally { mutex.ReleaseMutex(); }
+
+        bool IsSelected(Change change)
+        {
+            // A null selection includes everything. Selecting a folder includes its extras below it.
+            if (change.OptionalExtra)
+                return selectedExtras == null || selectedExtras.Contains(change.Path) ||
+                    GamePaths.Parents(change.Path).Any(selectedExtras.Contains);
+            return installPaths == null || installPaths.Contains(change.BlockingInstallPath ?? change.Path);
+        }
     }
 
     private void ApplyFiles()
@@ -305,8 +312,8 @@ public sealed class Deployment
             if (Mode == DeploymentMode.Uninstall)
             {
                 var parents = removals.SelectMany(c => GamePaths.Parents(c.Path)).Distinct(GamePaths.Comparer)
-                    .Where(p => release.Folders.Contains(p) && (GamePaths.IsModFolder(p) || GamePaths.InsideModFolder(p)) &&
-                        !GamePaths.InStockPluginFolder(p)).OrderByDescending(p => p.Length);
+                    .Where(p => release.Folders.Contains(p) && GamePaths.IsCleanupFolder(p))
+                    .OrderByDescending(p => p.Length);
                 foreach (var parent in parents)
                 {
                     var path = GamePaths.Target(game, parent);
