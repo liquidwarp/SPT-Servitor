@@ -7,6 +7,17 @@ param(
     [switch]$PackageRelease
 )
 $ErrorActionPreference = 'Stop'
+
+function Move-StagedFile([string]$Source, [string]$Destination) {
+    # Windows PowerShell 5.1 lacks File.Move's overwrite overload.
+    if ([IO.File]::Exists($Destination)) {
+        # Pass a real null backup path. PowerShell converts $null to an empty string.
+        [IO.File]::Replace($Source, $Destination, [System.Management.Automation.Language.NullString]::Value)
+    } else {
+        [IO.File]::Move($Source, $Destination)
+    }
+}
+
 Push-Location $PSScriptRoot
 try {
     if ($Install) {
@@ -40,7 +51,7 @@ try {
         $staging = Join-Path $releaseDir ('.Servitor-' + [guid]::NewGuid().ToString('N') + '.zip')
         try {
             Compress-Archive -LiteralPath $appExe -DestinationPath $staging
-            [IO.File]::Move($staging, $archive, $true)
+            Move-StagedFile $staging $archive
         } finally { [IO.File]::Delete($staging) }
         Write-Host "Packaged $archive"
     }
@@ -54,7 +65,7 @@ try {
         $staging = Join-Path $installRoot ('.Servitor-' + [guid]::NewGuid().ToString('N') + '.tmp')
         try {
             [IO.File]::Copy($appExe, $staging)
-            [IO.File]::Move($staging, $destination, $true)
+            Move-StagedFile $staging $destination
         } finally { [IO.File]::Delete($staging) }
         Write-Host "Installed $destination"
     }
