@@ -63,9 +63,11 @@ public sealed class LifecycleTests
         Assert.Contains(review.Changes, c => c.Path == Workspace.Server && c.State == FileState.Remove);
         Assert.Contains(review.Changes, c => c.Path == Workspace.OldData && !c.CanSelect);
         Assert.Contains(review.Changes, c => c.Path == Workspace.Preset && c.OptionalExtra);
-        Assert.DoesNotContain(review.Changes, c => c.Path.EndsWith("LICENSE.md") || c.Path.Contains("/Other/"));
+        Assert.Contains(review.Changes, c => c.Path.EndsWith("LICENSE.md") && review.SelectedByDefault(c));
+        Assert.DoesNotContain(review.Changes, c => c.Path.Contains("/Other/"));
 
         review.Apply([Workspace.Server], []);
+        Assert.Equal("license", File.ReadAllText(license));
         Assert.Equal("local edit", File.ReadAllText(client));
         Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Server)));
         imported.Preview(DeploymentMode.Uninstall).Apply();
@@ -76,7 +78,7 @@ public sealed class LifecycleTests
         cleanup.Apply([], ["SPT_Runtime/user/mods/Fixture/presets"]);
         Assert.False(Directory.Exists(Path.Combine(w.Game, "SPT_Runtime/user/mods/Fixture")));
         Assert.True(Directory.Exists(Path.Combine(w.Game, "SPT_Runtime/user/mods")));
-        Assert.Equal("license", File.ReadAllText(license));
+        Assert.False(File.Exists(license));
         Assert.Equal("unrelated", File.ReadAllText(sibling));
         Assert.True(File.Exists(archive));
         Assert.True(File.Exists(Path.Combine(w.Game, "Servitor/archives", Path.GetFileName(archive))));
@@ -174,7 +176,7 @@ public sealed class LifecycleTests
         using var w = new Workspace();
         const string mod = "BepInEx/plugins/Fixture/";
         string[] licenses = ["LICENSE", "docs/LICENSE.md", mod + "LICENSE.txt", mod + "docs/LiCeNcE.TxT",
-            mod + "COPYING.LESSER", mod + "LICENSE-MIT"];
+            mod + "COPYING.LESSER", mod + "LICENSE-MIT", mod + "UNLICENSE", mod + "docs/Unlicense.md"];
         var payload = licenses.ToDictionary(path => path, _ => new byte[] { 1 });
         payload[mod + "License.dll"] = [2];
         payload[mod + "LICENSE/data.json"] = [3];
@@ -192,6 +194,52 @@ public sealed class LifecycleTests
         Assert.Equal(new byte[] { 2 }, File.ReadAllBytes(Path.Combine(w.Game, mod + "License.dll")));
         Assert.Equal(new byte[] { 3 }, File.ReadAllBytes(Path.Combine(w.Game, mod + "LICENSE/data.json")));
         Assert.Equal(InstallState.Matching, w.Review(archive).State);
+    }
+
+    [Fact]
+    public void UninstallSelectsOnlyLicenseDocumentsInTheModsOwnFoldersForAutomaticCleanup()
+    {
+        using var w = new Workspace();
+        const string mod = "BepInEx/plugins/Fixture/";
+        const string server = "SPT_Runtime/user/mods/Fixture/";
+        var payload = w.Payload();
+        payload[mod + "UNLICENSE"] = [4];
+        payload["BepInEx/plugins/spt/packaged.dll"] = [5];
+        payload["Tools/app.exe"] = [6];
+        var archive = w.Zip(payload);
+        w.Review(archive).Apply();
+        string[] licenses = [mod + "UNLICENSE", mod + "docs/License-MIT.txt", mod + "docs/sub/COPYING.LESSER",
+            server + "licence.md", server + "nested/Unlicense.rst"];
+        foreach (var path in licenses) w.Write(path, "local");
+        string[] keep = ["UNLICENSE", "BepInEx/plugins/LICENSE", "BepInEx/plugins/Other/COPYING",
+            "BepInEx/plugins/spt/UNLICENSE", "Tools/LICENSE", server + "README.md", server + "CHANGELOG",
+            server + "NOTICE", server + "Unlicense.dll"];
+        foreach (var path in keep) w.Write(path, "keep");
+
+        var review = Deployment.Preview(w.Game, archive, DeploymentMode.Uninstall);
+        var selected = review.Changes.Where(review.SelectedByDefault).Select(c => c.Path).ToArray();
+        Assert.All(licenses, path => Assert.Contains(path, selected));
+        Assert.All(keep, path => Assert.DoesNotContain(path, selected));
+        review.Apply(selected, []);
+        Assert.All(licenses, path => Assert.False(File.Exists(Path.Combine(w.Game, path))));
+        Assert.False(Directory.Exists(Path.Combine(w.Game, mod)));
+        Assert.All(keep, path => Assert.Equal("keep", File.ReadAllText(Path.Combine(w.Game, path))));
+    }
+
+    [Fact]
+    public void UninstallRechecksLeftoverLicensesEvenWhenModFilesAreAbsent()
+    {
+        using var w = new Workspace();
+        const string license = "BepInEx/plugins/Fixture/docs/UNLICENSE.txt";
+        var path = w.Write(license, "local");
+        var archive = w.Zip(w.Payload());
+        var review = Deployment.Preview(w.Game, archive, DeploymentMode.Uninstall);
+        Assert.True(review.HasActions);
+        File.WriteAllText(path, "changed");
+        Assert.Throws<IOException>(() => review.Apply([license], []));
+        Assert.Equal("changed", File.ReadAllText(path));
+        Deployment.Preview(w.Game, archive, DeploymentMode.Uninstall).Apply();
+        Assert.False(Directory.Exists(Path.Combine(w.Game, "BepInEx/plugins/Fixture")));
     }
 
     [Fact]

@@ -74,6 +74,7 @@ public sealed class ArchiveTests
         w.Write("BepInEx/plugins/Fixture/old/nested.txt", "extra");
         w.Write("SPT_Runtime/user/mods/Fixture", "file occupying the mod folder");
         w.Write("BepInEx/plugins/Fixture/COPYING.md", "license");
+        w.Write("BepInEx/plugins/Fixture/UNLICENSE", "license");
         w.Write("BepInEx/plugins/spt/local.dll", "stock");
         w.Write("BepInEx/plugins/Other/other.dll", "unrelated");
         w.Write("BepInEx/config/loose.cfg", "unrelated");

@@ -14,6 +14,7 @@ public sealed record Change(string Path, FileState State, FileFingerprint? Befor
     public string? BlockingInstallPath { get; init; }
     public bool RequiredRemoval => BlockingInstallPath != null;
     public bool OptionalExtra => Extra && !RequiredRemoval;
+    internal bool RemovesLicense => State == FileState.Remove && GamePaths.IsLicenseFile(Path);
     public bool CanSelect => State is not (FileState.Matching or FileState.Missing or FileState.NewDirectory);
     internal DateTime? ExtraWriteTimeUtc { get; init; }
     internal InstalledPlugin? ConfigOwner { get; init; }
@@ -187,14 +188,20 @@ public sealed class Deployment
                         changes.Add(new(relative, FileState.ExtraDirectory, null) { BlockingInstallPath = blockingInstallPath });
                 }
                 else if (blockingInstallPath == null && GamePaths.IsLicenseFile(relative))
+                {
+                    // Keep parent folders out of optional cleanup so an unchecked license stays put.
                     containsLicense = true;
+                    if (uninstall && include && !GamePaths.Comparer.Equals(path, release.Archive))
+                        AddExtraFile(relative, path, blockingInstallPath: null, state: FileState.Remove);
+                }
                 else if (include && !release.Files.ContainsKey(relative) && (uninstall || !release.Folders.Contains(relative)) && !GamePaths.Comparer.Equals(path, release.Archive))
                     AddExtraFile(relative, path, blockingInstallPath);
             }
             return containsLicense;
         }
 
-        void AddExtraFile(string relative, string path, string? blockingInstallPath, InstalledPlugin? plugin = null)
+        void AddExtraFile(string relative, string path, string? blockingInstallPath, InstalledPlugin? plugin = null,
+            FileState state = FileState.ExtraFile)
         {
             FileFingerprint? before = null;
             try { before = FileFingerprint.Read(path); }
@@ -202,7 +209,7 @@ public sealed class Deployment
             {
                 // A locked extra may be kept. Removing it requires a readable review.
             }
-            changes.Add(new(relative, FileState.ExtraFile, before)
+            changes.Add(new(relative, state, before)
             {
                 BlockingInstallPath = blockingInstallPath,
                 ConfigOwner = plugin,
@@ -262,6 +269,9 @@ public sealed class Deployment
         if (!acquired) throw new IOException("Another operation is in progress for this SPT folder.");
         try
         {
+            // Licenses appear in the main removal list but are found by the mod folder scan.
+            if (Mode == DeploymentMode.Uninstall && selectedExtras != null)
+                selectedExtras.UnionWith(Changes.Where(c => c.RemovesLicense && IsSelected(c)).Select(c => c.Path));
             var configSources = selectedExtras == null ? null :
                 Changes.Where(c => c.ConfigOwner != null && selectedExtras.Contains(c.Path)).Select(c => c.ConfigOwner!.Dll);
             var fresh = Compare(game, release, ArchiveMatches, Mode,
@@ -269,7 +279,7 @@ public sealed class Deployment
             var selected = Changes.Where(IsSelected)
                 .Where(c => c.State is not (FileState.NewDirectory or FileState.NewEmptyDirectory) || !Directory.Exists(GamePaths.Target(game, c.Path)));
             if (!selected.SequenceEqual(fresh.Changes)) throw new IOException("Installed files changed. Import the archive again to review them.");
-            if (fresh.Changes.FirstOrDefault(c => c.State == FileState.ExtraFile && c.Before == null) is { } unreadable)
+            if (fresh.Changes.FirstOrDefault(c => c.ExtraWriteTimeUtc != null && c.Before == null) is { } unreadable)
                 throw new IOException($"Could not verify {unreadable.Path}. Import the archive again when the file is readable.");
             fresh.ApplyFiles();
         }
@@ -311,8 +321,9 @@ public sealed class Deployment
             }
             if (Mode == DeploymentMode.Uninstall)
             {
-                var parents = removals.SelectMany(c => GamePaths.Parents(c.Path)).Distinct(GamePaths.Comparer)
-                    .Where(p => release.Folders.Contains(p) && GamePaths.IsCleanupFolder(p))
+                var parents = removals.SelectMany(c => c.RemovesLicense
+                        ? GamePaths.Parents(c.Path) : GamePaths.Parents(c.Path).Where(release.Folders.Contains))
+                    .Distinct(GamePaths.Comparer).Where(GamePaths.IsCleanupFolder)
                     .OrderByDescending(p => p.Length);
                 foreach (var parent in parents)
                 {

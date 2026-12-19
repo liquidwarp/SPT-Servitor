@@ -18,7 +18,7 @@ public static class GamePaths
     internal static bool IsLicenseFile(string path) => LicenseName.IsMatch(Path.GetFileName(path));
 
     private static readonly Regex LicenseName = new(
-        @"^(?:LICEN[CS]ES?|COPYING)(?:[-_][a-z0-9-]+(?:\.\d+)*|\.LESSER)?(?:\.(?:txt|md|rst|html?))?$",
+        @"^(?:LICEN[CS]ES?|UNLICENSE|COPYING)(?:[-_][a-z0-9-]+(?:\.\d+)*|\.LESSER)?(?:\.(?:txt|md|rst|html?))?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static IEnumerable<string> Parents(string path)

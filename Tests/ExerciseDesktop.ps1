@@ -300,6 +300,8 @@ function Test-Batch {
     $null = Wait-For 'overlapping archive is now absent' { Named $window 'All archive files are already absent.' }
     Invoke-Control $window 'Skip consecutive absent archives'
     $null = Wait-For 'next archive stays in uninstall mode' { Named $window ('Remove ' + [char]0x2192 + ' BepInEx/plugins/Removal/mod.ini') }
+    $license = RowToggle 'BepInEx/plugins/Removal/UNLICENSE'
+    if ($license.Current.ToggleState -ne 'On') { throw 'Uninstall did not select the license by default.' }
     $extra = RowToggle 'BepInEx/plugins/Removal/old.ini'
     if ($extra.Current.ToggleState -ne 'Off') { throw 'Uninstall selected cleanup by default.' }
     $extra.Toggle()
