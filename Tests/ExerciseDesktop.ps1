@@ -104,6 +104,13 @@ function Test-AuditActions {
     $name = 'audit-copy.zip'
     $copy = Join-Path $Game "Servitor/archives/$name"
     $audit = Named $window 'Archives mode'
+    function Wait-Archives {
+        Wait-For 'automatic return to Archives' {
+            if ($audit.Current.IsEnabled -and $audit.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+                Named $window 'Select stored archives'
+            }
+        }
+    }
     $audit.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $null = Wait-For 'installed status in audit' { Named $window 'Installed' }
     $original = [IO.Path]::GetFileName($Source)
@@ -116,8 +123,7 @@ function Test-AuditActions {
     foreach ($fixture in 'Batch A.zip', 'Partial.zip') {
         Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Source) $fixture) -Destination (Split-Path -Parent $copy)
     }
-    $audit.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    $list = Wait-For 'cached list after cancelling preview' { Named $window 'Select stored archives' }
+    $list = Wait-Archives
     if ((Named $list $name) -or !(Named $list $original).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
         throw 'Returning to Archives rescanned the folder or lost the checked archive.'
     }
@@ -146,10 +152,23 @@ function Test-AuditActions {
     Invoke-Control $window 'Uninstall'
     $null = Wait-For 'uninstall review of both stored archives' { Named $window 'Uninstall & next' }
     Invoke-Control $window 'Finish review'
+    $list = Wait-Archives
+    $separator = ' ' + [char]0xb7 + ' '
+    $null = Wait-For 'summary after finishing early' {
+        Named $window ("2 of 2 archives imported" + $separator + "0 uninstalled" + $separator + "0 skipped" + $separator + "2 left for later")
+    }
+    Invoke-Control $window 'Uninstall'
+    Invoke-Control $window 'Uninstall & next'
+    $null = Wait-For 'second copy already removed' { Named $window 'All archive files are already absent.' }
+    Invoke-Control $window 'Skip'
+    $list = Wait-Archives
+    $null = Wait-For 'uninstall summary after skipping the last archive' {
+        Named $window ("2 of 2 archives imported" + $separator + "1 uninstalled" + $separator + "1 skipped")
+    }
+    if (Named $list 'Installed') { throw 'The archive report still shows installed files.' }
 
     function Select-AuditCopy {
-        $audit.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        $list = Wait-For 'stored archives' { Named $window 'Select stored archives' }
+        $list = Wait-Archives
         $item = Wait-For 'copied archive' { Named $list $name }
         $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     }
@@ -160,6 +179,13 @@ function Test-AuditActions {
     if ($pathField.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne [IO.Path]::GetFullPath($copy)) {
         throw 'Install opened the wrong stored copy.'
     }
+    Invoke-Control $window 'Install'
+    $list = Wait-Archives
+    $null = Wait-For 'single install summary' { Named $window "Installed $name." }
+    $null = Wait-For 'installed status after returning' { Named $list 'Installed' }
+    Select-AuditCopy
+    Invoke-Control $window 'Install'
+    Invoke-Control $window 'Skip'
     Select-AuditCopy
     Invoke-Control $window 'Delete'
     Invoke-Control $window 'Cancel'
@@ -171,6 +197,44 @@ function Test-AuditActions {
         $list -and (Named $list ([IO.Path]::GetFileName($Source))) -and !(Named $list $name)
     }
     if (Test-Path -LiteralPath $copy) { throw 'Delete kept the selected copy.' }
+
+    $stored = Split-Path -Parent $copy
+    Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Source) 'Blocked.zip') -Destination $stored
+    Invoke-Control $window 'Refresh'
+    $null = Wait-For 'blocked archive' { Named $list 'Blocked.zip' }
+    (Named $list 'Batch A.zip').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    (Named $list 'Blocked.zip').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).AddToSelection()
+    Invoke-Control $window 'Install'
+    Invoke-Control $window 'Skip'
+    $list = Wait-Archives
+    $null = Wait-For 'failed review details after returning' {
+        $window.FindAll($scope, $any) | Where-Object { $_.Current.Name -like 'Blocked.zip*Review failed*' } | Select-Object -First 1
+    }
+
+    # Force virtualization and a new report while reviewing the bottom row.
+    foreach ($i in 1..80) {
+        Copy-Item -LiteralPath (Join-Path $stored 'Batch A.zip') -Destination (Join-Path $stored ('Scroll-{0:D2}.zip' -f $i))
+    }
+    Invoke-Control $window 'Refresh'
+    $list = Wait-Archives
+    $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty, $true)
+    $scroller = $list.FindFirst([Windows.Automation.TreeScope]::Subtree, $condition)
+    $scroll = $scroller.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+    $scroll.SetScrollPercent(-1, 100)
+    $last = Wait-For 'bottom archive' { Named $list 'Scroll-80.zip' }
+    $last.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Control $window 'Install'
+    $null = Wait-For 'bottom archive preview' { Named $window 'Copy preview' }
+    Invoke-Control $window 'Install'
+    $list = Wait-Archives
+    $null = Wait-For 'scroll position after installing' { $scroll.Current.VerticalScrollPercent -gt 99 }
+    (Named $list 'Scroll-80.zip').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Control $window 'Uninstall'
+    $null = Wait-For 'bottom archive removal' { Named $window 'Removal preview' }
+    Invoke-Control $window 'Uninstall'
+    $list = Wait-Archives
+    $null = Wait-For 'single uninstall summary' { Named $window 'Uninstalled Scroll-80.zip.' }
+    $null = Wait-For 'scroll position after uninstalling' { $scroll.Current.VerticalScrollPercent -gt 99 }
     (Named $window 'Install mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
 }
 
@@ -241,6 +305,9 @@ function Test-Batch {
     $extra.Toggle()
     Invoke-Control $window 'Uninstall'
     $null = Wait-For 'uninstall batch summary' { Named $window ("3 of 3 archives imported" + $separator + "2 uninstalled" + $separator + "1 skipped") }
+    if (!$tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+        throw 'A direct uninstall left the Uninstall tab.'
+    }
     if ([IO.File]::Exists($installed) -or [IO.Directory]::Exists((Join-Path $Game 'BepInEx/plugins/Removal'))) { throw 'Uninstall left selected content.' }
 
     (Named $window 'Install mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()

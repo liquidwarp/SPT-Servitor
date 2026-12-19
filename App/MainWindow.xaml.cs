@@ -4,6 +4,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.Storage.Pickers;
 using Servitor.Core;
 
@@ -25,6 +26,7 @@ public sealed partial class MainWindow : Window
     private PreviewRow[] extraRows = [];
     private bool updatingSelection;
     private ImportBatch? batch;
+    private double? archiveReturnOffset;
 
     private static Visibility WhenEmpty(int count) => count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -62,7 +64,11 @@ public sealed partial class MainWindow : Window
         GameLabel.Text = "No folder selected";
         ArchivePath.TextChanging += (_, _) =>
         {
-            if (!busy && batch == null && !ShowingReport) ClearReview("");
+            if (!busy && batch == null && !ShowingReport)
+            {
+                archiveReturnOffset = null;
+                ClearReview("");
+            }
             UpdateButtons();
         };
         UpdateButtons();
@@ -99,11 +105,11 @@ public sealed partial class MainWindow : Window
         try { await action(); }
         catch (Exception error)
         {
-            if (batch == null) ClearReview(error.Message);
+            if (batch == null) await FinishReview(error.Message);
             else
             {
                 batch.Issues.Add(error.Message);
-                FinishBatch();
+                await FinishBatch();
             }
         }
         finally
@@ -134,6 +140,7 @@ public sealed partial class MainWindow : Window
     {
         UpdateButtons();
         if (busy) return;
+        archiveReturnOffset = null;
         if (ShowingReport) await Run(ShowReport);
         else if (review != null) await Run(() => ImportArchives([ArchivePath.Text]));
         else if (library != null) ClearReview("");
@@ -165,6 +172,7 @@ public sealed partial class MainWindow : Window
 
     private async Task OpenGame(string folder)
     {
+        archiveReturnOffset = null;
         ClearReview("Reading stored archive manifests…");
         var game = Deployment.PrepareGameFolder(folder);
         library = await Task.Run(() => new ArchiveLibrary(game));
@@ -217,9 +225,18 @@ public sealed partial class MainWindow : Window
     private async void ReviewAuditArchives(object sender, RoutedEventArgs e) => await Run(async () =>
     {
         var paths = SelectedAuditArchives().Select(library!.StoredArchivePath).ToArray();
+        var offset = ArchiveScroller()?.VerticalOffset ?? 0;
         ModeSelector.SelectedItem = ReferenceEquals(sender, AuditInstall) ? InstallMode : UninstallMode;
-        await ImportArchives(paths);
+        await ImportArchives(paths, returnOffset: offset);
     });
+
+    private ScrollViewer? ArchiveScroller()
+    {
+        for (DependencyObject? parent = AuditArchives.ItemsPanelRoot; parent != null && parent != AuditArchives;
+             parent = VisualTreeHelper.GetParent(parent))
+            if (parent is ScrollViewer viewer) return viewer;
+        return null;
+    }
 
     private async void DeleteAuditArchives(object sender, RoutedEventArgs e) => await Run(async () =>
     {
@@ -325,10 +342,11 @@ public sealed partial class MainWindow : Window
     private async void Import(object sender, RoutedEventArgs e) =>
         await Run(() => ImportArchives([ArchivePath.Text.Trim().Trim('"')]));
 
-    private async Task ImportArchives(IReadOnlyList<string> paths, List<string>? dropIssues = null)
+    private async Task ImportArchives(IReadOnlyList<string> paths, List<string>? dropIssues = null, double? returnOffset = null)
     {
         int total = paths.Count + (dropIssues?.Count ?? 0);
         if (total == 0) return;
+        archiveReturnOffset = returnOffset;
         if (total == 1 && !ShowingReport)
         {
             if (paths.Count == 0) { ClearReview(dropIssues![0]); return; }
@@ -390,10 +408,10 @@ public sealed partial class MainWindow : Window
                 skipConsecutiveMatches = false;
             }
         }
-        FinishBatch();
+        await FinishBatch();
     }
 
-    private void FinishBatch()
+    private async Task FinishBatch()
     {
         var current = batch!;
         batch = null;
@@ -402,9 +420,35 @@ public sealed partial class MainWindow : Window
         var summary = $"{imported} of {current.Selected} archives imported · {current.Applied} {(uninstall ? "uninstalled" : "installed")} · {current.Skipped} skipped";
         if (current.FailedReviews > 0) summary += $" · {current.FailedReviews} failed during review or {(uninstall ? "uninstallation" : "installation")}";
         if (current.Index < imported) summary += $" · {imported - current.Index} left for later";
-        ClearReview(summary);
+        await FinishReview(summary);
         ShowIssues(current.Issues);
-        UpdateButtons();
+    }
+
+    private async Task FinishReview(string message)
+    {
+        if (archiveReturnOffset is not double offset)
+        {
+            ClearReview(message);
+            return;
+        }
+
+        archiveReturnOffset = null;
+        ModeSelector.SelectedItem = ArchivesMode;
+        try
+        {
+            await ShowReport();
+            if (message.Length > 0) Status.Text = message;
+            if (offset > 0)
+            {
+                AuditArchives.UpdateLayout();
+                ArchiveScroller()?.ChangeView(null, offset, null, disableAnimation: true);
+            }
+        }
+        catch (Exception error)
+        {
+            ClearReview(message);
+            ShowIssues([$"Could not refresh Archives. {error.Message}"]);
+        }
     }
 
     private void ShowIssues(IReadOnlyList<string> issues)
@@ -530,11 +574,8 @@ public sealed partial class MainWindow : Window
             batch is { HasNext: true } ? $"{action} & next" : action;
         InstallButton.IsEnabled = extraRows.Any(r => r.Selected) || installRows.Any(r => r.Selected);
     }
-    private void Cancel(object sender, RoutedEventArgs e)
-    {
-        if (batch == null) ClearReview("");
-        else FinishBatch();
-    }
+    private async void Cancel(object sender, RoutedEventArgs e) =>
+        await Run(() => batch == null ? FinishReview("") : FinishBatch());
 
     private async void Skip(object sender, RoutedEventArgs e) => await SkipCurrent(false);
 
@@ -544,7 +585,7 @@ public sealed partial class MainWindow : Window
     {
         if (batch == null)
         {
-            ClearReview("");
+            await FinishReview("");
             return;
         }
         batch.Skipped++;
@@ -576,11 +617,11 @@ public sealed partial class MainWindow : Window
             catch (IncompleteRollbackException error)
             {
                 closeRequested = false;
-                if (batch == null) ClearReview("Rollback incomplete.");
+                if (batch == null) await FinishReview("Rollback incomplete.");
                 else
                 {
                     batch.FailedReviews++;
-                    FinishBatch();
+                    await FinishBatch();
                 }
                 ShowIssues([$"{name} — {error.Message}"]);
                 return;
@@ -592,7 +633,7 @@ public sealed partial class MainWindow : Window
             }
             finally { installing = false; }
             if (closeRequested) return;
-            if (batch == null) ClearReview($"{(uninstall ? "Uninstalled" : "Installed")} {name}.");
+            if (batch == null) await FinishReview($"{(uninstall ? "Uninstalled" : "Installed")} {name}.");
             else await ReviewNext();
         }
     }
