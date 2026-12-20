@@ -1,4 +1,4 @@
-param([string]$App, [string]$Game, [string]$Source, [switch]$FromGameFolder, [switch]$CloseDuringInstall, [switch]$IncompleteRollback, [switch]$ClientOnly)
+param([string]$App, [string]$Game, [string]$Source, [switch]$FromGameFolder, [switch]$CloseDuringInstall, [switch]$IncompleteRollback, [switch]$ClientOnly, [switch]$TestLaunch)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $scope = [Windows.Automation.TreeScope]::Descendants
@@ -59,6 +59,55 @@ function Find-PreviewRow([string]$name) {
 function Invoke-Control($root, [string]$name) {
     $control = Wait-For $name { $item = Named-Button $root $name; if ($item -and $item.Current.IsEnabled) { $item } }
     $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Test-LaunchSpt {
+    $runtime = [IO.Directory]::CreateDirectory((Join-Path $Game 'SPT_Runtime')).FullName
+    $server = Join-Path $runtime 'SPT.Server.exe'
+    $launcher = Join-Path $runtime 'SPT.Launcher.exe'
+    Add-Type -OutputAssembly $server -OutputType WindowsApplication -TypeDefinition @'
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+class Program {
+    static void Main() {
+        var self = Process.GetCurrentProcess();
+        File.WriteAllText(self.ProcessName + ".started", self.Id.ToString());
+        for (int i = 0; i < 600 && !File.Exists("stop"); i++) Thread.Sleep(50);
+    }
+}
+'@
+    try {
+        Invoke-Control $window 'Launch SPT'
+        $null = Wait-For 'missing launcher' { Named $window 'Could not launch SPT. SPT.Launcher.exe was not found in SPT_Runtime.' }
+        [IO.File]::Copy($server, $launcher)
+        Invoke-Control $window 'Launch SPT'
+        $null = Wait-For 'repeated health checks' { [IO.File]::Exists((Join-Path $runtime 'poll-2')) }
+        Invoke-Control $window 'Cancel wait'
+        $null = Wait-For 'cancelled launch' { Named $window 'Stopped waiting. Servitor did not start the launcher.' }
+        if ([IO.File]::Exists((Join-Path $runtime 'SPT.Launcher.started'))) { throw 'Launcher opened before the server was ready.' }
+
+        Invoke-Control $window 'Launch SPT'
+        $null = Wait-For 'checking the running server' { [IO.File]::Exists((Join-Path $runtime 'poll-3')) }
+        [IO.File]::WriteAllText((Join-Path $runtime 'stop'), '')
+        $null = Wait-For 'server exit' { Named $window 'Could not launch SPT. The SPT server exited before it was ready.' }
+        if ([IO.File]::Exists((Join-Path $runtime 'SPT.Launcher.started'))) { throw 'Launcher opened after the server exited.' }
+        [IO.File]::Delete((Join-Path $runtime 'stop'))
+
+        Invoke-Control $window 'Launch SPT'
+        $null = Wait-For 'checking the restarted server' { [IO.File]::Exists((Join-Path $runtime 'poll-4')) }
+        [IO.File]::WriteAllText((Join-Path $runtime 'ready'), '')
+        $separator = ' ' + [char]0xb7 + ' '
+        $null = Wait-For 'launcher after readiness' { Named $window ("Server started" + $separator + "Launcher started") }
+        foreach ($name in 'SPT.Server', 'SPT.Launcher') {
+            $null = Wait-For "$name in the runtime folder" { [IO.File]::Exists((Join-Path $runtime "$name.started")) }
+        }
+        Invoke-Control $window 'Launch SPT'
+        $null = Wait-For 'no duplicate launches' { Named $window ("Server already running" + $separator + "Launcher already running") }
+    } finally {
+        [IO.File]::WriteAllText((Join-Path $runtime 'stop'), '')
+        Get-Process -Name 'SPT.Server','SPT.Launcher' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -in $server, $launcher } | Wait-Process -Timeout 5
+    }
 }
 function Import-Archive {
     $field = Wait-For 'archive path' { $item = Named $window 'Archive path'; if ($item -and $item.Current.IsEnabled) { $item } }
@@ -343,6 +392,7 @@ try {
     if (($tabs -join ', ') -ne 'Archives mode, Install mode, Uninstall mode') {
         throw "Unexpected tabs or order: $tabs"
     }
+    if ($TestLaunch) { Test-LaunchSpt; return }
     if ($IncompleteRollback) {
         (Named $window 'Uninstall mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Select-Archives @($Source, (Join-Path (Split-Path -Parent $Source) 'Next.zip'))

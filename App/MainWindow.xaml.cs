@@ -20,6 +20,7 @@ public sealed partial class MainWindow : Window
     private DeploymentMode Mode => ModeSelector.SelectedItem == UninstallMode ? DeploymentMode.Uninstall : DeploymentMode.Install;
     private Deployment? review;
     private bool busy;
+    private CancellationTokenSource? launchWait;
     private bool installing;
     private bool closeRequested;
     private PreviewRow[] installRows = [];
@@ -55,6 +56,7 @@ public sealed partial class MainWindow : Window
         fileDrop = new(this, DropArchives);
         AppWindow.Closing += (_, args) =>
         {
+            launchWait?.Cancel();
             if (!installing) return;
             args.Cancel = true;
             closeRequested = true;
@@ -128,6 +130,7 @@ public sealed partial class MainWindow : Window
         Files.IsEnabled = Extras.IsEnabled = ToggleCleanup.IsEnabled = !busy;
         ToggleInstall.IsEnabled = !busy && installRows.Any(r => r.CanSelect);
         ArchivePath.IsEnabled = BrowseButton.IsEnabled = GameButton.IsEnabled && library != null;
+        LaunchButton.IsEnabled = launchWait != null || BrowseButton.IsEnabled;
         RefreshButton.Visibility = ShowingReport ? Visibility.Visible : Visibility.Collapsed;
         RefreshButton.IsEnabled = ShowingReport && !busy && library != null;
         AuditArchives.IsEnabled = !busy;
@@ -186,6 +189,38 @@ public sealed partial class MainWindow : Window
         }
         Status.Text = library.UnreadableArchives.Count == 0 ? "" :
             $"Could not read {string.Join(", ", library.UnreadableArchives)} while loading stored archives.";
+    }
+
+    private async void LaunchSpt(object sender, RoutedEventArgs e)
+    {
+        if (launchWait != null)
+        {
+            launchWait.Cancel();
+            return;
+        }
+        if (library == null || !LaunchButton.IsEnabled) return;
+        await Run(async () =>
+        {
+            using var wait = new CancellationTokenSource();
+            launchWait = wait;
+            var tooltip = ToolTipService.GetToolTip(LaunchButton);
+            LaunchButton.Content = "Cancel wait";
+            ToolTipService.SetToolTip(LaunchButton, "Stop waiting and leave the server running.");
+            UpdateButtons();
+            Status.Text = "Waiting for the SPT server to be ready…";
+            try { Status.Text = await SptLaunch.StartAsync(library.Game, wait.Token); }
+            catch (OperationCanceledException) when (wait.IsCancellationRequested)
+            {
+                Status.Text = "Stopped waiting. Servitor did not start the launcher.";
+            }
+            catch (Exception error) { Status.Text = $"Could not launch SPT. {error.Message}"; }
+            finally
+            {
+                launchWait = null;
+                LaunchButton.Content = "Launch SPT";
+                ToolTipService.SetToolTip(LaunchButton, tooltip);
+            }
+        });
     }
 
     private async void RefreshReport(object sender, RoutedEventArgs e) => await Run(async () =>

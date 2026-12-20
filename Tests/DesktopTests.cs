@@ -1,13 +1,67 @@
 using Servitor.Core;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
+using System.Text;
 using Xunit;
 
 namespace Servitor.Tests;
 
 public sealed class DesktopTests
 {
+    [Fact, Trait("Category", "Desktop")]
+    public async Task LaunchWaitsForHealthyServerBeforeStartingLauncher()
+    {
+        using var w = new Workspace();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        w.Write("SPT_Runtime/SPT_Data/configs/http.json", $$"""{"ip":"0.0.0.0","port":{{port}}}""");
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        // Windows Schannel needs a key it can reopen for server authentication.
+        using var cert = X509CertificateLoader.LoadPkcs12(generated.Export(X509ContentType.Pfx), null);
+        w.Write("SPT_Runtime/user/certs/server.crt", cert.ExportCertificatePem());
+        using var stop = new CancellationTokenSource();
+        var health = ServeHealth();
+        try
+        {
+            Workspace.Run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                Path.Combine(AppContext.BaseDirectory, "ExerciseDesktop.ps1"),
+                Environment.GetEnvironmentVariable("SERVITOR_APP")!, w.Game, "-TestLaunch");
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await health; }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+
+        async Task ServeHealth()
+        {
+            for (int poll = 1; ; poll++)
+            {
+                using var client = await listener.AcceptTcpClientAsync(stop.Token);
+                using var tls = new SslStream(client.GetStream());
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = cert }, stop.Token);
+                using var reader = new StreamReader(tls);
+                Assert.Equal("GET /health HTTP/1.1", await reader.ReadLineAsync(stop.Token));
+                while (await reader.ReadLineAsync(stop.Token) is { Length: > 0 }) { }
+                var ready = File.Exists(Path.Combine(w.Game, "SPT_Runtime/ready"));
+                var body = ready ? """{"status":"healthy"}""" : """{"status":"starting"}""";
+                var response = $"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {body.Length}\r\n\r\n{body}";
+                await tls.WriteAsync(Encoding.ASCII.GetBytes(response), stop.Token);
+                w.Write($"SPT_Runtime/poll-{poll}", "");
+            }
+        }
+    }
+
     [Fact, Trait("Category", "Desktop"), SupportedOSPlatform("windows")]
     public void IncompleteRollbackStopsBatchAndKeepsBackupsVisibleAfterCloseRequest()
     {

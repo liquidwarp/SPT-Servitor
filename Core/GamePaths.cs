@@ -78,6 +78,19 @@ public static class GamePaths
         return game;
     }
 
+    public static (string Server, string Launcher) LaunchPaths(string game)
+    {
+        var root = GameRoot(game);
+        string Required(string name)
+        {
+            var path = Target(root, $"SPT_Runtime/{name}");
+            if (!File.Exists(path)) throw new FileNotFoundException($"{name} was not found in SPT_Runtime.", path);
+            return path;
+        }
+
+        return (Required("SPT.Server.exe"), Required("SPT.Launcher.exe"));
+    }
+
     internal static void CheckLinks(string path)
     {
         for (string? current = path; current != null; current = Path.GetDirectoryName(current))

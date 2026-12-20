@@ -41,6 +41,9 @@
                         <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="0"/></VisualState.StateTriggers>
                         <VisualState.Setters>
                             <Setter Target="Shell.Padding" Value="10"/>
+                            <Setter Target="ModeSelector.(Grid.Row)" Value="1"/>
+                            <Setter Target="ModeSelector.(Grid.ColumnSpan)" Value="3"/>
+                            <Setter Target="VersionLabel.(Grid.Column)" Value="0"/>
                             <Setter Target="AuditRight.Width" Value="0"/>
                             <Setter Target="AuditBottom.Height" Value="*"/>
                             <Setter Target="FindingsPanel.(Grid.Column)" Value="0"/>
@@ -61,13 +64,15 @@
             <ScrollViewer x:Name="WorkspaceViewport" SizeChanged="SizeWorkspace">
                 <Grid RowDefinitions="Auto,Auto" RowSpacing="10" x:Name="WorkspaceLayout">
                     <StackPanel x:Name="WorkspaceHeader" Spacing="10" SizeChanged="SizeWorkspace">
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
                             <SelectorBar x:Name="ModeSelector" HorizontalAlignment="Left" AutomationProperties.Name="Archive operation">
                                 <SelectorBarItem x:Name="ArchivesMode" Text="Archives" AutomationProperties.Name="Archives mode"/>
                                 <SelectorBarItem x:Name="InstallMode" Text="Install" AutomationProperties.Name="Install mode"/>
                                 <SelectorBarItem x:Name="UninstallMode" Text="Uninstall" AutomationProperties.Name="Uninstall mode"/>
                             </SelectorBar>
                             <TextBlock x:Name="VersionLabel" Grid.Column="1" Style="{StaticResource ConsoleLabel}" VerticalAlignment="Center"/>
+                            <Button x:Name="LaunchButton" Grid.Column="2" Content="Launch SPT" Click="LaunchSpt"
+                                    ToolTipService.ToolTip="Start the server and open the launcher when the server is ready."/>
                         </Grid>
 
                         <Grid Style="{StaticResource ConsolePanel}" Padding="12,8" RowSpacing="6" ColumnSpacing="8"
