@@ -580,8 +580,9 @@ public sealed class LifecycleTests
         var stale = w.Review(source);
         w.Write(Workspace.Server, "local");
         Assert.Throws<IOException>(() => stale.Apply());
-        var fresh = w.Review(source);
-        File.Copy(w.Zip(w.Payload(true)), source, true);
+        var imported = new ArchiveLibrary(w.Game).Import(source);
+        var fresh = imported.Preview();
+        File.Copy(w.Zip(w.Payload(true)), imported.Path, true);
         Assert.Throws<IOException>(() => fresh.Apply());
         Assert.Equal("local", File.ReadAllText(Path.Combine(w.Game, Workspace.Server)));
         Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));

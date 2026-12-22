@@ -52,8 +52,7 @@ public sealed class ArchiveLibrary
         public StoredManifest(Release release, FileInfo file) : this(release, file.Length, file.LastWriteTimeUtc) { }
 
         private IReadOnlyList<string>? pluginConfigs;
-        public IReadOnlyList<string> PluginConfigs(string archivePath) =>
-            pluginConfigs ??= InstalledPlugin.ReadArchiveConfigs(Release with { Archive = archivePath });
+        public IReadOnlyList<string> PluginConfigs => pluginConfigs ??= InstalledPlugin.ReadArchiveConfigs(Release);
     }
 
     private readonly Dictionary<string, StoredManifest> manifests = new(GamePaths.Comparer);
@@ -162,11 +161,11 @@ public sealed class ArchiveLibrary
         var modFolders = new HashSet<string>(GamePaths.Comparer);
         var missing = new SortedSet<string>(GamePaths.Comparer);
         var modified = new List<(string Path, string Archive)>();
-        var uninstalled = new List<(string Path, StoredManifest Manifest)>();
+        var uninstalled = new List<StoredManifest>();
         var archives = CompareArchives(installed, (file, manifest, status) =>
         {
             if (status == ArchiveStatus.Uninstalled)
-                uninstalled.Add((file.FullName, manifest));
+                uninstalled.Add(manifest);
             if (status == ArchiveStatus.PartiallyInstalled)
             {
                 foreach (var (path, expected) in manifest.Release.Files)
@@ -225,7 +224,7 @@ public sealed class ArchiveLibrary
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { skipped(relative); }
     }
 
-    private IEnumerable<string> FindUninstalledConfigs(List<(string Path, StoredManifest Manifest)> uninstalled,
+    private IEnumerable<string> FindUninstalledConfigs(List<StoredManifest> uninstalled,
         Dictionary<string, InstalledFile> installed, List<string> unreadable, SortedSet<string> issues)
     {
         var configs = new HashSet<string>(GamePaths.Comparer);
@@ -236,13 +235,13 @@ public sealed class ArchiveLibrary
         if (configs.Count == 0) return [];
 
         var candidates = new HashSet<string>(GamePaths.Comparer);
-        foreach (var (path, manifest) in uninstalled)
+        foreach (var manifest in uninstalled)
         {
-            try { candidates.UnionWith(manifest.PluginConfigs(path)); }
+            try { candidates.UnionWith(manifest.PluginConfigs); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                 InvalidDataException or SharpCompressException or NotSupportedException)
             {
-                unreadable.Add(Path.GetFileName(path));
+                unreadable.Add(Path.GetFileName(manifest.Release.Archive));
             }
         }
         candidates.IntersectWith(configs);
@@ -267,23 +266,75 @@ public sealed class ArchiveLibrary
 
     public ImportedArchive Import(string archive)
     {
-        var game = GamePaths.GameRoot(Game);
-        archive = Path.GetFullPath(archive);
-        GamePaths.CheckLinks(archive);
-        using var source = File.OpenRead(archive);
-        var release = ModArchive.Inspect(source);
-        Deployment.ValidateLayout(release);
-        var (name, stored) = StoreArchive(game, source, release);
-        return new(game, release, Record(name, stored));
+        var (source, release, stored, _) = PrepareImport(archive, suggestName: false);
+        using (source) return CompleteImport(source, release, stored, null);
     }
 
-    private (string, StoredManifest) StoreArchive(string game, FileStream source, Release release)
+    public async Task<ImportedArchive> ImportAsync(string archive, Func<ArchiveNameSuggestion, Task<string?>> chooseName)
     {
-        var folder = Directory.CreateDirectory(GamePaths.Target(game, Deployment.ArchivesFolder));
-        var name = Path.GetFileName(source.Name);
-        if (GamePaths.Comparer.Equals(Path.GetDirectoryName(source.Name), folder.FullName))
-            return (name, new StoredManifest(release, new FileInfo(source.Name)));
+        var (source, release, stored, suggestion) = await Task.Run(() => PrepareImport(archive, suggestName: true));
+        using (source)
+        {
+            var selected = suggestion == null ? null : await chooseName(suggestion);
+            return await Task.Run(() => CompleteImport(source, release, stored, selected));
+        }
+    }
 
+    public static bool IsValidArchiveName(string name, string original)
+    {
+        if (Path.GetFileName(name) != name || string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(name)) ||
+            !GamePaths.Comparer.Equals(Path.GetExtension(name), Path.GetExtension(original))) return false;
+        try { GamePaths.Validate(name); return true; }
+        catch (InvalidDataException) { return false; }
+    }
+
+    private (FileStream Source, Release Release, bool AlreadyStored, ArchiveNameSuggestion? Suggestion) PrepareImport(
+        string archive, bool suggestName)
+    {
+        GamePaths.GameRoot(Game);
+        archive = Path.GetFullPath(archive);
+        GamePaths.CheckLinks(archive);
+        var folder = GamePaths.Target(Game, Deployment.ArchivesFolder);
+        var stored = GamePaths.Comparer.Equals(Path.GetDirectoryName(archive), folder);
+
+        // The caller keeps this file locked through confirmation and copying.
+        var source = File.OpenRead(archive);
+        try
+        {
+            var release = Inspect(source);
+            var suggestion = suggestName && !stored ? ArchiveVersion.SuggestName(release) : null;
+            return (source, release, stored, suggestion);
+        }
+        catch
+        {
+            source.Dispose();
+            throw;
+        }
+    }
+
+    private static Release Inspect(FileStream source)
+    {
+        var release = ModArchive.Inspect(source);
+        Deployment.ValidateLayout(release);
+        return release;
+    }
+
+    private ImportedArchive CompleteImport(FileStream source, Release release, bool alreadyStored, string? selected)
+    {
+        var original = Path.GetFileName(source.Name);
+        if (selected != null && !IsValidArchiveName(selected, original))
+            throw new InvalidDataException("Enter a valid archive filename with the original extension.");
+
+        var stored = alreadyStored ? new StoredManifest(release, new FileInfo(source.Name))
+            : StoreArchive(source, release, selected ?? original);
+        // Identical imports can share a stored copy but come from different download paths.
+        var imported = stored.Release with { SourcePath = source.Name };
+        return new(Game, imported, Record(Path.GetFileName(imported.Archive), stored));
+    }
+
+    private StoredManifest StoreArchive(FileStream source, Release release, string name)
+    {
+        var folder = Directory.CreateDirectory(GamePaths.Target(Game, Deployment.ArchivesFolder));
         var stem = Path.GetFileNameWithoutExtension(name);
         var extension = Path.GetExtension(name);
         string? temporary = null;
@@ -291,7 +342,7 @@ public sealed class ArchiveLibrary
         {
             for (int n = 1; ; n++)
             {
-                var destination = GamePaths.Target(game, $"{Deployment.ArchivesFolder}/{name}");
+                var destination = StoredArchivePath(name);
                 var file = new FileInfo(destination);
                 if (!file.Exists && !Directory.Exists(destination))
                 {
@@ -303,12 +354,12 @@ public sealed class ArchiveLibrary
                         source.Position = 0;
                         source.CopyTo(copy);
                     }
-                    var copied = new StoredManifest(release, new FileInfo(temporary));
+                    var copied = new StoredManifest(release with { Archive = destination }, new FileInfo(temporary));
                     try
                     {
                         File.Move(temporary, destination);
                         Interlocked.Increment(ref archiveRevision);
-                        return (name, copied);
+                        return copied;
                     }
                     catch (IOException) when (File.Exists(destination) || Directory.Exists(destination))
                     {
@@ -319,7 +370,7 @@ public sealed class ArchiveLibrary
                 // A replacement can preserve the original length and timestamp. Only skip copying
                 // when we can confirm the payload currently stored at this name.
                 if (file.Exists && ReadStoredManifest(file, out _, useCache: false) is { } stored && release.SamePayload(stored.Release))
-                    return (name, stored);
+                    return stored;
 
                 var ending = $"-{n}{extension}";
                 int length = Math.Min(stem.Length, 255 - ending.Length);
@@ -344,8 +395,7 @@ public sealed class ArchiveLibrary
 
             using var source = file.OpenRead();
             file.Refresh();
-            var release = ModArchive.Inspect(source);
-            Deployment.ValidateLayout(release);
+            var release = Inspect(source);
             var stored = new StoredManifest(release, file);
             lock (manifests) manifests[file.Name] = stored;
             return stored;

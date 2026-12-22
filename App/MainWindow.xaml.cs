@@ -18,6 +18,7 @@ public sealed partial class MainWindow : Window
     private int auditedArchiveRevision;
     private bool ShowingReport => ModeSelector.SelectedItem == ArchivesMode;
     private DeploymentMode Mode => ModeSelector.SelectedItem == UninstallMode ? DeploymentMode.Uninstall : DeploymentMode.Install;
+    private ImportedArchive? reviewArchive;
     private Deployment? review;
     private bool busy;
     private CancellationTokenSource? launchWait;
@@ -145,12 +146,13 @@ public sealed partial class MainWindow : Window
         if (busy) return;
         archiveReturnOffset = null;
         if (ShowingReport) await Run(ShowReport);
-        else if (review != null) await Run(() => ImportArchives([ArchivePath.Text]));
+        else if (reviewArchive is { } archive) await Run(() => ReviewArchive(archive));
         else if (library != null) ClearReview("");
     }
 
     private void ClearReview(string message)
     {
+        reviewArchive = null;
         review = null;
         Actions.Visibility = Visibility.Collapsed;
         Files.ItemsSource = Extras.ItemsSource = null;
@@ -377,18 +379,80 @@ public sealed partial class MainWindow : Window
     private async void Import(object sender, RoutedEventArgs e) =>
         await Run(() => ImportArchives([ArchivePath.Text.Trim().Trim('"')]));
 
+    private async Task<string?> ChooseArchiveName(ArchiveNameSuggestion proposal)
+    {
+        var (original, suggestion, conflicts) = proposal;
+        var message = conflicts.Count > 0 ? $"Servitor detected conflicting versions in {original}."
+            : suggestion == original ? $"Servitor couldn't suggest a versioned name for {original}. You can enter one or keep the original name."
+            : $"Servitor detected a version in {original}. The original file will stay unchanged.";
+        var content = new StackPanel { Spacing = 10 };
+        content.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap });
+        if (conflicts.Count > 0)
+        {
+            var lines = conflicts.Select(item =>
+                $"{(item.IsServer ? "Server" : "Client")} — {item.Version} ({Path.GetFileName(item.Dll)})");
+            content.Children.Add(new ScrollViewer
+            {
+                MaxHeight = 160,
+                Content = new TextBlock
+                {
+                    Text = string.Join(Environment.NewLine, lines),
+                    TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true
+                }
+            });
+            content.Children.Add(new TextBlock
+            {
+                Text = "Enter a version manually or keep the original name.",
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+
+        var field = new TextBox { Header = "Stored filename", Text = suggestion };
+        AutomationProperties.SetName(field, "Stored filename");
+        var error = new TextBlock
+        {
+            Text = $"Enter a valid Windows filename ending in {Path.GetExtension(original)}.",
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed
+        };
+        content.Children.Add(field);
+        content.Children.Add(error);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Shell.XamlRoot,
+            Title = "Rename the archive copy?",
+            Content = content,
+            PrimaryButtonText = "Rename copy",
+            CloseButtonText = "Keep original"
+        };
+
+        void UpdateName()
+        {
+            bool changed = field.Text != original;
+            bool valid = ArchiveLibrary.IsValidArchiveName(field.Text, original);
+            dialog.IsPrimaryButtonEnabled = changed && valid;
+            dialog.DefaultButton = changed ? ContentDialogButton.Primary : ContentDialogButton.Close;
+            error.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        UpdateName();
+        field.TextChanging += (_, _) => UpdateName();
+        return await dialog.ShowAsync() == ContentDialogResult.Primary ? field.Text : null;
+    }
+
     private async Task ImportArchives(IReadOnlyList<string> paths, List<string>? dropIssues = null, double? returnOffset = null)
     {
         int total = paths.Count + (dropIssues?.Count ?? 0);
         if (total == 0) return;
         archiveReturnOffset = returnOffset;
+
         if (total == 1 && !ShowingReport)
         {
             if (paths.Count == 0) { ClearReview(dropIssues![0]); return; }
             ArchivePath.Text = paths[0];
-            ClearReview("Comparing files…");
-            var mode = Mode;
-            ShowReview(await Task.Run(() => library!.Preview(paths[0], mode)));
+            ClearReview("Importing archive…");
+            await ReviewArchive(await library!.ImportAsync(paths[0], ChooseArchiveName));
             return;
         }
 
@@ -400,7 +464,12 @@ public sealed partial class MainWindow : Window
         {
             var path = paths[i];
             Status.Text = $"Importing {i + 1} of {paths.Count} · {Path.GetFileName(path)}";
-            try { imported.Add(await Task.Run(() => library!.Import(path))); }
+            try
+            {
+                var archive = await library!.ImportAsync(path, ChooseArchiveName);
+                imported.Add(archive);
+                if (total == 1) ArchivePath.Text = archive.Path;
+            }
             catch (Exception error) { issues.Add($"{Path.GetFileName(path)} — Import failed. {error.Message}"); }
         }
         if (ShowingReport)
@@ -413,6 +482,15 @@ public sealed partial class MainWindow : Window
         }
         batch = new(total, Mode, imported, issues);
         await ReviewNext();
+    }
+
+    private async Task ReviewArchive(ImportedArchive archive)
+    {
+        ClearReview("Comparing files…");
+        ArchivePath.Text = archive.Path;
+        reviewArchive = archive;
+        var mode = Mode;
+        ShowReview(await Task.Run(() => archive.Preview(mode)));
     }
 
     private async Task ReviewNext(bool skipConsecutiveMatches = false)

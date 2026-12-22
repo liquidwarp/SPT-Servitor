@@ -13,16 +13,25 @@ internal sealed record InstalledPlugin(string Dll, string Id, string Name, strin
 
     internal static IReadOnlyList<string> ReadArchiveConfigs(Release release)
     {
-        var dlls = release.Files.Keys.Where(IsPluginDll).ToArray();
-        if (dlls.Length == 0) return [];
+        var configs = new HashSet<string>(GamePaths.Comparer);
+        VisitArchiveDlls(release, IsPluginDll, (path, dll) =>
+        {
+            foreach (var plugin in ReadFile(path, dll)) configs.Add(plugin.ConfigPath);
+        });
+        return configs.ToArray();
+    }
+
+    internal static void VisitArchiveDlls(Release release, Func<string, bool> include, Action<string, string> visit)
+    {
+        var dlls = release.Files.Keys.Where(include).ToArray();
+        if (dlls.Length == 0) return;
         var staging = Directory.CreateTempSubdirectory("Servitor-");
         try
         {
             var targets = new Dictionary<string, string>(GamePaths.Comparer);
             foreach (var dll in dlls) targets.Add(dll, Path.Combine(staging.FullName, $"{targets.Count}.dll"));
             ModArchive.Stage(release, staging.FullName, targets);
-            return targets.SelectMany(pair => ReadFile(pair.Value, pair.Key))
-                .Select(plugin => plugin.ConfigPath).Distinct(GamePaths.Comparer).ToArray();
+            foreach (var (dll, path) in targets) visit(path, dll);
         }
         finally { staging.Delete(true); }
     }
@@ -38,7 +47,7 @@ internal sealed record InstalledPlugin(string Dll, string Id, string Name, strin
         }
     }
 
-    private static IReadOnlyList<InstalledPlugin> ReadFile(string path, string dll)
+    internal static IReadOnlyList<InstalledPlugin> ReadFile(string path, string dll)
     {
         var plugins = new List<InstalledPlugin>();
         try

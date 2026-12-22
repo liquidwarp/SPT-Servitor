@@ -1,4 +1,4 @@
-param([string]$App, [string]$Game, [string]$Source, [switch]$FromGameFolder, [switch]$CloseDuringInstall, [switch]$IncompleteRollback, [switch]$ClientOnly, [switch]$TestLaunch)
+param([string]$App, [string]$Game, [string]$Source, [switch]$FromGameFolder, [switch]$CloseDuringInstall, [switch]$IncompleteRollback, [switch]$ClientOnly, [switch]$TestLaunch, [switch]$TestRename)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $scope = [Windows.Automation.TreeScope]::Descendants
@@ -109,13 +109,29 @@ class Program {
             Where-Object { $_.Path -in $server, $launcher } | Wait-Process -Timeout 5
     }
 }
+function Wait-StoredName([string]$expected) {
+    Wait-For "editable filename $expected" {
+        $field = Named $window 'Stored filename'
+        if ($field) {
+            $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+            if ($value.Current.Value -eq $expected) { $value }
+        }
+    }
+}
+function Keep-ArchiveNames([string[]]$paths) {
+    foreach ($path in ($paths | Sort-Object)) {
+        $null = Wait-StoredName ([IO.Path]::GetFileName($path))
+        Invoke-Control $window 'Keep original'
+    }
+}
 function Import-Archive {
     $field = Wait-For 'archive path' { $item = Named $window 'Archive path'; if ($item -and $item.Current.IsEnabled) { $item } }
     $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Source)
     Invoke-Control $window 'Import archive'
+    if (!$TestRename) { Keep-ArchiveNames @($Source) }
 }
 
-function Select-Archives([string[]]$paths) {
+function Select-Archives([string[]]$paths, [string]$damagedPath) {
     Invoke-Control $window ('Browse' + [char]0x2026)
     $byClass = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
     $byId = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')
@@ -145,8 +161,10 @@ public static class PickerInput {
 }
 '@
     }
-    $names = ($paths | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $selection = if ($damagedPath) { $paths + $damagedPath } else { $paths }
+    $names = ($selection | ForEach-Object { '"' + $_ + '"' }) -join ' '
     [PickerInput]::SetFileNames([IntPtr]::new($dialog.Current.NativeWindowHandle), $names)
+    if (!$TestRename) { Keep-ArchiveNames $paths }
 }
 
 function Test-AuditActions {
@@ -289,8 +307,8 @@ function Test-AuditActions {
 
 function Test-Batch {
     $downloads = Split-Path -Parent $Source
-    $paths = @('Batch C.zip', 'Damaged.zip', 'Batch B.zip', 'Batch A.zip') | ForEach-Object { Join-Path $downloads $_ }
-    Select-Archives $paths
+    $paths = @('Batch C.zip', 'Batch B.zip', 'Batch A.zip') | ForEach-Object { Join-Path $downloads $_ }
+    Select-Archives $paths -DamagedPath (Join-Path $downloads 'Damaged.zip')
     $separator = ' ' + [char]0xb7 + ' '
     $null = Wait-For 'first batch review' { Named $window ("Archive 1 of 3" + $separator + 'Batch A.zip') }
     $stored = Join-Path $Game 'Servitor/archives'
@@ -393,6 +411,53 @@ try {
         throw "Unexpected tabs or order: $tabs"
     }
     if ($TestLaunch) { Test-LaunchSpt; return }
+    if ($TestRename) {
+        $downloads = Split-Path -Parent $Source
+        Select-Archives (@('Second.zip', 'Manual.zip', 'Mixed.zip', 'First.zip') | ForEach-Object { Join-Path $downloads $_ })
+        $null = Wait-StoredName 'First-1.2.3.zip'
+        if ([IO.Directory]::GetFiles((Join-Path $Game 'Servitor/archives')).Length) { throw 'Copied before confirmation.' }
+        Invoke-Control $window 'Rename copy'
+        $manual = Wait-StoredName 'Manual.zip'
+        if ((Named-Button $window 'Rename copy').Current.IsEnabled) { throw 'Rename enabled before editing the original name.' }
+        $manual.SetValue('Manual-4.5.6.zip')
+        Invoke-Control $window 'Rename copy'
+        $null = Wait-StoredName 'Mixed.zip'
+        $null = Wait-For 'version conflict message' { Named $window 'Servitor detected conflicting versions in Mixed.zip.' }
+        $dash = [char]0x2014
+        $null = Wait-For 'client and server DLL versions' {
+            Named $window ("Client $dash 1.2.3 (Client.dll)" + [Environment]::NewLine + "Server $dash 2.0.0 (Server.dll)")
+        }
+        Invoke-Control $window 'Keep original'
+        $null = Wait-StoredName 'Second-1.2.3.zip'
+        Invoke-Control $window 'Keep original'
+        $null = Wait-For 'batch imported' { Named $window 'Second.zip' }
+
+        # A download inside the mod folder must stay protected when changing review modes.
+        $folder = [IO.Directory]::CreateDirectory((Join-Path $Game 'BepInEx/plugins/Fixture/downloads')).FullName
+        $nested = Join-Path $folder 'Third.zip'
+        [IO.File]::Copy($Source, $nested)
+        $Source = $nested
+        $extra = Join-Path $folder 'unused.txt'
+        [IO.File]::WriteAllText($extra, 'old')
+        (Named $window 'Install mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Import-Archive
+        $value = Wait-StoredName 'Third-1.2.3.zip'
+        $value.SetValue('../escape.zip')
+        $null = Wait-For 'invalid edit blocked' { !(Named-Button $window 'Rename copy').Current.IsEnabled }
+        $value.SetValue('Edited.zip')
+        Invoke-Control $window 'Rename copy'
+        $null = Wait-For 'renamed archive preview' { Named $window 'Copy preview' }
+        (Named $window 'Uninstall mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $null = Wait-For 'reuse name without another prompt' { Named $window 'Removal preview' }
+        (Named $window 'Install mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $null = Wait-For 'return to install' { Named $window 'Copy preview' }
+        Toggle-List 'ToggleCleanup' 'Select all'
+        Invoke-Control $window 'Install'
+        $null = Wait-For 'installation from the edited copy' { Named $window 'Installed Edited.zip.' }
+        if ([IO.File]::Exists($extra)) { throw 'Selected cleanup did not run.' }
+        if (![IO.File]::Exists($nested)) { throw 'Cleanup removed the original archive after switching modes.' }
+        return
+    }
     if ($IncompleteRollback) {
         (Named $window 'Uninstall mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Select-Archives @($Source, (Join-Path (Split-Path -Parent $Source) 'Next.zip'))
@@ -411,7 +476,7 @@ try {
         if ($FromGameFolder) { Import-Archive }
         else {
             $damaged = Join-Path (Split-Path -Parent $Source) 'Damaged.zip'
-            Select-Archives @($Source, $damaged)
+            Select-Archives @($Source) -DamagedPath $damaged
             $null = Wait-For 'failed import in Archives' {
                 $window.FindAll($scope, $any) | Where-Object { $_.Current.Name -like 'Damaged.zip*Import failed*' } | Select-Object -First 1
             }

@@ -294,12 +294,13 @@ public sealed class ArchiveTests
         using (var entry = zip.CreateEntry(Workspace.Client, System.IO.Compression.CompressionLevel.NoCompression).Open())
             entry.Write(payload);
         var extra = w.Write("BepInEx/plugins/Fixture/preset.ini", "local");
-        var review = w.Review(source);
-        var bytes = File.ReadAllBytes(source);
+        var imported = new ArchiveLibrary(w.Game).Import(source);
+        var review = imported.Preview();
+        var bytes = File.ReadAllBytes(imported.Path);
         int offset = bytes.AsSpan().IndexOf(payload);
         Assert.True(offset >= 0);
         bytes[offset] ^= 1;
-        File.WriteAllBytes(source, bytes);
+        File.WriteAllBytes(imported.Path, bytes);
 
         Assert.Throws<InvalidDataException>(() => review.Apply(cleanup: true));
         Assert.Equal("local", File.ReadAllText(extra));
@@ -498,12 +499,13 @@ public sealed class ArchiveTests
         File.WriteAllBytes(input, payload);
         Workspace.Run(SevenZip.FindExecutable(), "a", "-m0=Copy", source, input);
         var installed = w.Write("fixture.txt", "original");
-        var review = w.Review(source);
-        var archive = File.ReadAllBytes(source);
+        var imported = new ArchiveLibrary(w.Game).Import(source);
+        var review = imported.Preview();
+        var archive = File.ReadAllBytes(imported.Path);
         int index = archive.AsSpan().IndexOf(payload);
         Assert.True(index >= 0);
         archive[index] ^= 1;
-        File.WriteAllBytes(source, archive);
+        File.WriteAllBytes(imported.Path, archive);
         Assert.Contains("7-Zip extraction failed", Assert.Throws<InvalidDataException>(() => review.Apply()).Message);
         Assert.Equal("original", File.ReadAllText(installed));
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(w.Game, "Servitor/staging")));

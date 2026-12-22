@@ -17,6 +17,9 @@ public readonly record struct FileFingerprint(long Size, uint Crc32)
 internal sealed record Release(string Archive, IReadOnlyDictionary<string, FileFingerprint> ArchiveFiles,
     IReadOnlySet<string> ArchiveFolders, IReadOnlyDictionary<string, FileFingerprint> Files, IReadOnlySet<string> Folders)
 {
+    // Archive is the file to read. Protect the original download even after storing a renamed copy.
+    internal string SourcePath { get; init; } = Archive;
+
     internal IReadOnlySet<string> EmptyFolders { get; } = Folders
         .Except(Files.Keys.Concat(Folders).SelectMany(GamePaths.Parents), GamePaths.Comparer)
         .ToHashSet(GamePaths.Comparer);

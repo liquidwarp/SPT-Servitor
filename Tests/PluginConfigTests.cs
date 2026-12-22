@@ -1,5 +1,3 @@
-using System.Reflection;
-using System.Reflection.Emit;
 using Servitor.Core;
 using Xunit;
 
@@ -13,7 +11,7 @@ public sealed class PluginConfigTests
         using var w = new Workspace();
         var library = new ArchiveLibrary(w.Game);
         var source = w.Zip(new Dictionary<string, byte[]> {
-            [Workspace.Client] = PluginDll("BepInEx.Core", "fixture.client", "shared", "packaged", "BepInEx")
+            [Workspace.Client] = Workspace.PluginDll("BepInEx.Core", "fixture.client", "shared", "packaged", "BepInEx")
         });
         var imported = library.Import(source);
         imported.Preview().Apply();
@@ -28,7 +26,7 @@ public sealed class PluginConfigTests
         imported.Preview(DeploymentMode.Uninstall).Apply();
         File.Delete(source);
         var otherDll = w.Write("BepInEx/plugins/Renamed.dll", "");
-        File.WriteAllBytes(otherDll, PluginDll("BepInEx", "shared"));
+        File.WriteAllBytes(otherDll, Workspace.PluginDll("BepInEx", "shared"));
         var report = library.Audit();
         Assert.Empty(report.MissingFiles);
         Assert.Equal([Workspace.Config], report.ExtraFiles);
@@ -52,7 +50,7 @@ public sealed class PluginConfigTests
     public void InstalledPluginOffersItsDefaultConfig(DeploymentMode mode, string installed, string framework)
     {
         using var w = new Workspace();
-        var bytes = PluginDll(framework, "fixture.client", "fixture.other", "../outside", "BepInEx", "CON");
+        var bytes = Workspace.PluginDll(framework, "fixture.client", "fixture.other", "../outside", "BepInEx", "CON");
         var dll = w.Write(installed, "");
         File.WriteAllBytes(dll, bytes);
         var config = w.Write(Workspace.Config, "player settings");
@@ -77,7 +75,7 @@ public sealed class PluginConfigTests
     {
         using var w = new Workspace();
         var dll = w.Write(Workspace.Client, "");
-        var plugin = PluginDll("BepInEx", "fixture.client");
+        var plugin = Workspace.PluginDll("BepInEx", "fixture.client");
         File.WriteAllBytes(dll, plugin);
         var config = w.Write(Workspace.Config, "local");
         var archive = w.Zip(w.Payload());
@@ -85,7 +83,7 @@ public sealed class PluginConfigTests
         w.Write(Workspace.Config, "edited after review");
         Assert.Throws<IOException>(() => review.Apply([], [Workspace.Config]));
         review = w.Review(archive);
-        File.WriteAllBytes(dll, PluginDll("BepInEx", "different.id"));
+        File.WriteAllBytes(dll, Workspace.PluginDll("BepInEx", "different.id"));
         Assert.Throws<IOException>(() => review.Apply([], [Workspace.Config]));
         File.WriteAllBytes(dll, plugin);
         review.Apply([], [Workspace.Config]);
@@ -97,7 +95,7 @@ public sealed class PluginConfigTests
     public void ConfigIsOptionalAndPackagedConfigsKeepTheirArchiveAction()
     {
         using var w = new Workspace();
-        var plugin = PluginDll("BepInEx.Core", "fixture.client");
+        var plugin = Workspace.PluginDll("BepInEx.Core", "fixture.client");
         var config = w.Write(Workspace.Config, "local");
         var archive = w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = plugin });
         Assert.DoesNotContain(w.Review(archive).Changes, c => c.Path == Workspace.Config);
@@ -107,28 +105,5 @@ public sealed class PluginConfigTests
         Assert.Equal(FileState.Different, Assert.Single(w.Review(packaged).Changes, c => c.Path == Workspace.Config).State);
         Deployment.Preview(w.Game, archive, DeploymentMode.Uninstall).Apply();
         Assert.Equal("local", File.ReadAllText(config));
-    }
-
-    // Emit an external attribute reference just as a plugin compiled against BepInEx would.
-    private static byte[] PluginDll(string framework, params string[] ids)
-    {
-        var contract = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(framework), AssemblyBuilderAccess.Run);
-        var attribute = contract.DefineDynamicModule(framework).DefineType("BepInEx.BepInPlugin",
-            TypeAttributes.Public, typeof(Attribute));
-        Type[] strings = [typeof(string), typeof(string), typeof(string)];
-        attribute.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, strings)
-            .GetILGenerator().Emit(OpCodes.Ret);
-        var constructor = attribute.CreateType()!.GetConstructor(strings)!;
-        var assembly = new PersistedAssemblyBuilder(new AssemblyName("Fixture"), typeof(object).Assembly);
-        var module = assembly.DefineDynamicModule("Fixture");
-        for (var i = 0; i < ids.Length; i++)
-        {
-            var type = module.DefineType("Plugin" + i, TypeAttributes.Public);
-            type.SetCustomAttribute(new CustomAttributeBuilder(constructor, [ids[i], "Client fixture", "1.2.3"]));
-            type.CreateType();
-        }
-        using var stream = new MemoryStream();
-        assembly.Save(stream);
-        return stream.ToArray();
     }
 }

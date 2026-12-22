@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Text;
 using Servitor.Core;
 
@@ -59,6 +61,54 @@ public sealed class Workspace : IDisposable
             entry.Write(bytes);
         }
         return path;
+    }
+
+    // Emit an external attribute reference just as a plugin compiled against BepInEx would.
+    internal static byte[] PluginDll(string framework, params string[] ids) =>
+        VersionedPluginDll(framework, "1.2.3", ids);
+
+    internal static byte[] VersionedPluginDll(string framework, string version, params string[] ids)
+    {
+        var contract = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(framework), AssemblyBuilderAccess.Run);
+        var attribute = contract.DefineDynamicModule(framework).DefineType("BepInEx.BepInPlugin",
+            TypeAttributes.Public, typeof(Attribute));
+        Type[] strings = [typeof(string), typeof(string), typeof(string)];
+        attribute.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, strings)
+            .GetILGenerator().Emit(OpCodes.Ret);
+        var constructor = attribute.CreateType()!.GetConstructor(strings)!;
+        var assembly = new PersistedAssemblyBuilder(new AssemblyName("Fixture"), typeof(object).Assembly);
+        var module = assembly.DefineDynamicModule("Fixture");
+        for (var i = 0; i < ids.Length; i++)
+        {
+            var type = module.DefineType("Plugin" + i, TypeAttributes.Public);
+            type.SetCustomAttribute(new CustomAttributeBuilder(constructor, [ids[i], "Client fixture", version]));
+            type.CreateType();
+        }
+        using var stream = new MemoryStream();
+        assembly.Save(stream);
+        return stream.ToArray();
+    }
+
+    internal static byte[] ServerDll(string? version, bool mod = true)
+    {
+        var assembly = new PersistedAssemblyBuilder(new AssemblyName("Fixture") { Version = new(3, 2, 1, 0) }, typeof(object).Assembly);
+        if (version != null)
+        {
+            var ctor = typeof(AssemblyInformationalVersionAttribute).GetConstructor([typeof(string)])!;
+            assembly.SetCustomAttribute(new CustomAttributeBuilder(ctor, [version]));
+        }
+        var type = assembly.DefineDynamicModule("Fixture").DefineType("Metadata", TypeAttributes.Public);
+        if (mod)
+        {
+            var contract = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("SPTarkov.Server.Core"), AssemblyBuilderAccess.Run);
+            var metadata = contract.DefineDynamicModule("Core").DefineType("SPTarkov.Server.Core.Models.Spt.Mod.IModMetadata",
+                TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+            type.AddInterfaceImplementation(metadata.CreateType()!);
+        }
+        type.CreateType();
+        using var stream = new MemoryStream();
+        assembly.Save(stream);
+        return stream.ToArray();
     }
 
     public static string Run(string executable, params string[] args)

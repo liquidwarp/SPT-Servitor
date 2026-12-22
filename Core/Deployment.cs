@@ -101,7 +101,7 @@ public sealed class Deployment
         {
             if (installPaths != null && !installPaths.Contains(relative)) continue;
             var target = GamePaths.Target(game, relative);
-            if (GamePaths.Comparer.Equals(target, release.Archive))
+            if (GamePaths.Comparer.Equals(target, release.SourcePath))
                 throw new IOException($"The selected archive occupies its own destination: {relative}");
             var before = File.Exists(target) ? FileFingerprint.Read(target) : (FileFingerprint?)null;
             var state = before switch
@@ -115,7 +115,7 @@ public sealed class Deployment
             {
                 if (!GamePaths.InsideModFolder(relative) || GamePaths.InStockPluginFolder(relative))
                     throw new IOException($"A folder occupies the archive destination: {relative}");
-                if (release.Archive.StartsWith(target + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                if (release.SourcePath.StartsWith(target + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new IOException($"The selected archive is inside the folder to be replaced: {relative}");
                 CollectExtras(target, blockingInstallPath: relative);
                 changes.Add(new(relative, FileState.ExtraDirectory, null) { BlockingInstallPath = relative });
@@ -131,7 +131,7 @@ public sealed class Deployment
             bool scanExtras = GamePaths.IsCleanupRoot(folder) && (parents == null || parents.Contains(folder));
             if (!install && !scanExtras && !removeEmpty) continue;
             var path = GamePaths.Target(game, folder);
-            if (GamePaths.Comparer.Equals(path, release.Archive))
+            if (GamePaths.Comparer.Equals(path, release.SourcePath))
                 throw new IOException($"The selected archive occupies its own destination: {folder}");
             if (removeEmpty && Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any())
                 changes.Add(new(folder, FileState.RemoveEmptyDirectory, null));
@@ -160,7 +160,7 @@ public sealed class Deployment
                 if ((selectedExtras != null && !selectedExtras.Contains(relative)) ||
                     release.Files.ContainsKey(relative) || release.Folders.Contains(relative) || !configs.Add(relative)) continue;
                 var path = GamePaths.Target(game, relative);
-                if (File.Exists(path) && !GamePaths.Comparer.Equals(path, release.Archive))
+                if (File.Exists(path) && !GamePaths.Comparer.Equals(path, release.SourcePath))
                     AddExtraFile(relative, path, blockingInstallPath: null, plugin);
             }
         }
@@ -184,17 +184,17 @@ public sealed class Deployment
                     if (!uninstall && release.Files.ContainsKey(relative)) continue;
                     bool keepForLicense = CollectExtras(path, blockingInstallPath, wholeFolder: include);
                     containsLicense |= keepForLicense;
-                    if (include && !keepForLicense && !release.Folders.Contains(relative) && !release.Archive.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    if (include && !keepForLicense && !release.Folders.Contains(relative) && !release.SourcePath.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                         changes.Add(new(relative, FileState.ExtraDirectory, null) { BlockingInstallPath = blockingInstallPath });
                 }
                 else if (blockingInstallPath == null && GamePaths.IsLicenseFile(relative))
                 {
                     // Keep parent folders out of optional cleanup so an unchecked license stays put.
                     containsLicense = true;
-                    if (uninstall && include && !GamePaths.Comparer.Equals(path, release.Archive))
+                    if (uninstall && include && !GamePaths.Comparer.Equals(path, release.SourcePath))
                         AddExtraFile(relative, path, blockingInstallPath: null, state: FileState.Remove);
                 }
-                else if (include && !release.Files.ContainsKey(relative) && (uninstall || !release.Folders.Contains(relative)) && !GamePaths.Comparer.Equals(path, release.Archive))
+                else if (include && !release.Files.ContainsKey(relative) && (uninstall || !release.Folders.Contains(relative)) && !GamePaths.Comparer.Equals(path, release.SourcePath))
                     AddExtraFile(relative, path, blockingInstallPath);
             }
             return containsLicense;

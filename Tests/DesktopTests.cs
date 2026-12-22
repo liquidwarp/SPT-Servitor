@@ -166,6 +166,27 @@ public sealed class DesktopTests
     }
 
     [Fact, Trait("Category", "Desktop")]
+    public void ConfirmEditOrDeclineEachRenameBeforeStorage()
+    {
+        using var w = new Workspace();
+        foreach (var name in new[] { "First", "Second", "Third" })
+            File.Move(w.Zip(new Dictionary<string, byte[]> {
+                [Workspace.Client] = Workspace.PluginDll("BepInEx.Core", name)
+            }), Path.Combine(w.Downloads, name + ".zip"));
+        File.Move(w.Zip(new Dictionary<string, byte[]> { ["assets/data.bin"] = [1] }), Path.Combine(w.Downloads, "Manual.zip"));
+        File.Move(w.Zip(new Dictionary<string, byte[]> {
+            [Workspace.Client] = Workspace.PluginDll("BepInEx.Core", "fixture"),
+            [Workspace.Server] = Workspace.ServerDll("2.0.0")
+        }), Path.Combine(w.Downloads, "Mixed.zip"));
+        Workspace.Run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+            Path.Combine(AppContext.BaseDirectory, "ExerciseDesktop.ps1"),
+            Environment.GetEnvironmentVariable("SERVITOR_APP")!, w.Game, Path.Combine(w.Downloads, "Third.zip"), "-TestRename");
+        Assert.Equal(["Edited.zip", "First-1.2.3.zip", "Manual-4.5.6.zip", "Mixed.zip", "Second.zip"],
+            new ArchiveLibrary(w.Game).ListArchives());
+        Assert.Equal(5, Directory.GetFiles(w.Downloads).Length);
+    }
+
+    [Fact, Trait("Category", "Desktop")]
     public void ClientOnlyInstallLeavesServerFilesForExplicitSelection()
     {
         using var w = new Workspace();
