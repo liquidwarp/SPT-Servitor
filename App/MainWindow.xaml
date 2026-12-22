@@ -12,14 +12,32 @@
                 <Style x:Key="ArchiveItem" TargetType="ListViewItem" BasedOn="{StaticResource PreviewItem}">
                     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                 </Style>
+                <Style x:Key="BadgeLetter" TargetType="TextBlock">
+                    <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+                    <Setter Property="FontWeight" Value="Bold"/>
+                    <Setter Property="FontSize" Value="13"/>
+                    <Setter Property="Foreground" Value="{ThemeResource ConsoleCanvas}"/>
+                    <Setter Property="HorizontalAlignment" Value="Center"/>
+                    <Setter Property="VerticalAlignment" Value="Center"/>
+                </Style>
                 <DataTemplate x:Key="ArchiveTemplate" x:DataType="core:StoredArchive">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
-                        <TextBlock Grid.Column="1" Text="{x:Bind StatusLabel}" Foreground="{ThemeResource ConsoleMuted}"
+                    <Grid ColumnDefinitions="18,*,Auto" ColumnSpacing="6">
+                        <Grid Height="18" VerticalAlignment="Center">
+                            <Grid Visibility="{x:Bind ServerOnly}" Background="{ThemeResource ServerBadge}" ToolTipService.ToolTip="Server mod">
+                                <TextBlock Text="S" Style="{StaticResource BadgeLetter}" AutomationProperties.Name="Server mod"/>
+                            </Grid>
+                            <Grid Visibility="{x:Bind ClientOnly}" Background="{ThemeResource ClientBadge}" ToolTipService.ToolTip="Client mod">
+                                <TextBlock Text="C" Style="{StaticResource BadgeLetter}" AutomationProperties.Name="Client mod"/>
+                            </Grid>
+                            <Grid Visibility="{x:Bind HasBoth}" Background="{ThemeResource ClientBadge}" ToolTipService.ToolTip="Server and client mod">
+                                <Path Data="M0,0 H18 L0,18 Z" Fill="{ThemeResource ServerBadge}"/>
+                                <TextBlock Text="S" Style="{StaticResource BadgeLetter}" Margin="-6,-5,0,0" AutomationProperties.Name="Server mod"/>
+                                <TextBlock Text="C" Style="{StaticResource BadgeLetter}" Margin="0,0,-6,-5" AutomationProperties.Name="Client mod"/>
+                                <Path Data="M0,18 L18,0" Stroke="{ThemeResource ConsoleCanvas}" StrokeThickness="1.5"/>
+                            </Grid>
+                        </Grid>
+                        <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
+                        <TextBlock Grid.Column="2" Text="{x:Bind StatusLabel}" Foreground="{ThemeResource ConsoleMuted}"
                                    ToolTipService.ToolTip="{x:Bind WarningToolTip}" AutomationProperties.Name="{x:Bind StatusText}"
                                    AutomationProperties.HelpText="{x:Bind WarningDetail}"/>
                     </Grid>

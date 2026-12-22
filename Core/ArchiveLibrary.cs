@@ -7,6 +7,11 @@ public enum ArchiveStatus { Installed, PartiallyInstalled, Uninstalled, Unreadab
 
 public sealed record StoredArchive(string Name, ArchiveStatus Status)
 {
+    public bool HasServer { get; init; }
+    public bool HasClient { get; init; }
+    public bool ServerOnly => HasServer && !HasClient;
+    public bool ClientOnly => HasClient && !HasServer;
+    public bool HasBoth => HasServer && HasClient;
     public string? WarningDetail { get; init; }
     public string StatusLabel => Status is ArchiveStatus.UnreadableArchive or ArchiveStatus.StatusUnavailable ? "⚠" : StatusText;
     public string? WarningToolTip => WarningDetail == null ? null : $"{StatusText}\n{WarningDetail}";
@@ -50,6 +55,9 @@ public sealed class ArchiveLibrary
     private sealed record StoredManifest(Release Release, long Length, DateTime LastWriteTimeUtc)
     {
         public StoredManifest(Release release, FileInfo file) : this(release, file.Length, file.LastWriteTimeUtc) { }
+
+        public bool HasServer { get; } = Release.HasFilesUnder(GamePaths.ServerMods);
+        public bool HasClient { get; } = GamePaths.ClientMods.Any(Release.HasFilesUnder);
 
         private IReadOnlyList<string>? pluginConfigs;
         public IReadOnlyList<string> PluginConfigs => pluginConfigs ??= InstalledPlugin.ReadArchiveConfigs(Release);
@@ -136,7 +144,12 @@ public sealed class ArchiveLibrary
             var status = readErrors != null ? ArchiveStatus.StatusUnavailable :
                 present == 0 ? ArchiveStatus.Uninstalled :
                 matching == release.Files.Count + release.EmptyFolders.Count ? ArchiveStatus.Installed : ArchiveStatus.PartiallyInstalled;
-            archives.Add(new(file.Name, status) { WarningDetail = readErrors == null ? null : string.Join("\n", readErrors) });
+            archives.Add(new(file.Name, status)
+            {
+                HasServer = manifest.HasServer,
+                HasClient = manifest.HasClient,
+                WarningDetail = readErrors == null ? null : string.Join("\n", readErrors)
+            });
             onCompared?.Invoke(file, manifest, status);
         }
         return archives;

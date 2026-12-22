@@ -6,9 +6,10 @@ public static class GamePaths
 {
     private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
     internal static readonly StringComparer Comparer = StringComparer.OrdinalIgnoreCase;
-    private const string ServerMods = "SPT_Runtime/user/mods";
-    internal static readonly string[] ModRoots =
-        ["BepInEx/plugins", "BepInEx/patchers", "BepInEx/config", "BepInEx/scripts", ServerMods];
+    internal const string ServerMods = "SPT_Runtime/user/mods";
+    internal static readonly string[] ClientMods =
+        ["BepInEx/plugins", "BepInEx/patchers", "BepInEx/config", "BepInEx/scripts"];
+    private static readonly string[] ModRoots = [.. ClientMods, ServerMods];
 
     internal static bool IsServerMod(string path) => Comparer.Equals(path, ServerMods) || Under(path, ServerMods);
 

@@ -90,6 +90,27 @@ public sealed class ArchiveTests
         Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
     }
 
+    [Theory]
+    [InlineData(@"spt_runtime\USER\mods\Fixture\data.json", true, false)]
+    [InlineData("BEPINEX/Plugins/Fixture.dll", false, true)]
+    [InlineData("BepInEx/patchers/Fixture.dll", false, true)]
+    [InlineData("BepInEx/scripts/fixture.cs", false, true)]
+    [InlineData(Workspace.Config, false, true)]
+    [InlineData("BepInEx/plugins-backup/Fixture.dll", false, false)]
+    [InlineData("SPT_Runtime/user/mods-old/Fixture.dll", false, false)]
+    [InlineData("SPT_Runtime/user/mods", false, false)]
+    public void ArchiveBadgesUseInstallableFilesUnderModRoots(string path, bool server, bool client)
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        library.Import(w.Zip(new Dictionary<string, byte[]> {
+            [path] = [1], ["BepInEx/plugins/Empty/"] = [], ["BepInEx/patchers/Fixture/LICENSE"] = [2]
+        }));
+        var row = Assert.Single(library.ListArchiveStatuses());
+        Assert.Equal(server, row.HasServer);
+        Assert.Equal(client, row.HasClient);
+    }
+
     [Fact]
     public void ArchiveStatusTracksMissingModifiedAndVersionSpecificFiles()
     {
@@ -101,12 +122,14 @@ public sealed class ArchiveTests
         var otherName = Path.GetFileName(other.Path);
         Assert.All(library.ListArchiveStatuses(), row => Assert.Equal(ArchiveStatus.Uninstalled, row.Status));
         first.Preview().Apply([Workspace.Client], []);
-        Assert.All(library.Audit().Archives, row => Assert.Equal(ArchiveStatus.PartiallyInstalled, row.Status));
+        var partial = library.Audit().Archives;
+        Assert.All(partial, row => Assert.Equal(ArchiveStatus.PartiallyInstalled, row.Status));
+        Assert.Contains(partial, row => row.Name == firstName && row.HasServer && row.HasClient);
         first.Preview().Apply();
         w.Write("BepInEx/plugins/Fixture/local.txt", "extra");
         var report = library.Audit();
-        Assert.Contains(new StoredArchive(firstName, ArchiveStatus.Installed), report.Archives);
-        Assert.Contains(new StoredArchive(otherName, ArchiveStatus.PartiallyInstalled), report.Archives);
+        Assert.Contains(new StoredArchive(firstName, ArchiveStatus.Installed) { HasServer = true, HasClient = true }, report.Archives);
+        Assert.Contains(new StoredArchive(otherName, ArchiveStatus.PartiallyInstalled) { HasClient = true }, report.Archives);
         Assert.Equal([(Workspace.Client, otherName)], report.ModifiedFiles);
         Assert.Single(report.ExtraFiles);
 
@@ -129,7 +152,7 @@ public sealed class ArchiveTests
         var source = w.Zip(w.Payload());
         var name = Path.GetFileName(source);
         library.Preview(source).Apply();
-        Assert.Equal(new StoredArchive(name, ArchiveStatus.Installed), Assert.Single(library.Audit().Archives));
+        Assert.Equal(new StoredArchive(name, ArchiveStatus.Installed) { HasServer = true, HasClient = true }, Assert.Single(library.Audit().Archives));
         Assert.Throws<ArgumentException>(() => library.DeleteStoredArchive("../" + name));
         Assert.Throws<ArgumentException>(() => library.DeleteStoredArchive(source));
         library.DeleteStoredArchive(name);
@@ -153,6 +176,8 @@ public sealed class ArchiveTests
         var report = library.Audit();
         Assert.Equal(["A.zip"], report.UnreadableArchives);
         var damaged = Assert.Single(report.Archives, row => row.Name == "A.zip");
+        Assert.False(damaged.HasServer);
+        Assert.False(damaged.HasClient);
         Assert.Equal("⚠", damaged.StatusLabel);
         Assert.False(string.IsNullOrWhiteSpace(damaged.WarningDetail));
         Assert.Empty(report.MissingFiles);
@@ -265,8 +290,8 @@ public sealed class ArchiveTests
         w.Write(folder + "/player.json", "local");
         var other = library.Import(w.Zip(new Dictionary<string, byte[]> { [folder] = [2] }));
         var report = library.Audit();
-        Assert.Contains(new StoredArchive(Path.GetFileName(first.Path), ArchiveStatus.Installed), report.Archives);
-        Assert.Contains(new StoredArchive(Path.GetFileName(other.Path), ArchiveStatus.Uninstalled), report.Archives);
+        Assert.Contains(new StoredArchive(Path.GetFileName(first.Path), ArchiveStatus.Installed) { HasClient = true }, report.Archives);
+        Assert.Contains(new StoredArchive(Path.GetFileName(other.Path), ArchiveStatus.Uninstalled) { HasClient = true }, report.Archives);
         Assert.Empty(report.MissingFiles);
         Assert.Equal([folder + "/player.json"], report.ExtraFiles);
     }
@@ -459,6 +484,8 @@ public sealed class ArchiveTests
         var sevenZip = SevenZip.FindExecutable();
         Workspace.Run(sevenZip, "a", "-t7z", output, Path.Combine(payload, "*"));
         var review = w.Review(output);
+        var row = Assert.Single(new ArchiveLibrary(w.Game).ListArchiveStatuses());
+        Assert.True(row.HasServer && row.HasClient);
         review.Apply();
         Assert.Equal(w.Payload()[Workspace.Client], File.ReadAllBytes(Path.Combine(w.Game, Workspace.Client)));
         var repeated = w.Review(output);

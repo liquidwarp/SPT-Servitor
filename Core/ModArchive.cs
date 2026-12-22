@@ -24,6 +24,9 @@ internal sealed record Release(string Archive, IReadOnlyDictionary<string, FileF
         .Except(Files.Keys.Concat(Folders).SelectMany(GamePaths.Parents), GamePaths.Comparer)
         .ToHashSet(GamePaths.Comparer);
 
+    internal bool HasFilesUnder(string root) =>
+        Folders.Contains(root) && Files.Keys.Any(path => GamePaths.Under(path, root));
+
     internal bool SamePayload(Release other) => ArchiveFolders.SetEquals(other.ArchiveFolders) &&
         ArchiveFiles.Count == other.ArchiveFiles.Count && ArchiveFiles.All(file =>
             other.ArchiveFiles.TryGetValue(file.Key, out var entry) && file.Value == entry);

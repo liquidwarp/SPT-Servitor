@@ -17,6 +17,8 @@
                     <SolidColorBrush x:Key="ConsoleMuted" Color="#ADADAD"/>
                     <SolidColorBrush x:Key="ConsoleAccent" Color="#F5F5F5"/>
                     <SolidColorBrush x:Key="ConsoleWarning" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="ServerBadge" Color="#FFBD70"/>
+                    <SolidColorBrush x:Key="ClientBadge" Color="#77CEFF"/>
 
                     <Color x:Key="SystemAccentColor">#666666</Color>
                     <Color x:Key="SystemAccentColorLight1">#CECECE</Color>
@@ -43,6 +45,8 @@
                     <SolidColorBrush x:Key="ConsoleMuted" Color="{ThemeResource SystemColorWindowTextColor}"/>
                     <SolidColorBrush x:Key="ConsoleAccent" Color="{ThemeResource SystemColorHotlightColor}"/>
                     <SolidColorBrush x:Key="ConsoleWarning" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <StaticResource x:Key="ServerBadge" ResourceKey="ConsoleText"/>
+                    <StaticResource x:Key="ClientBadge" ResourceKey="ConsoleText"/>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
             <FontFamily x:Key="ContentControlThemeFontFamily">Cascadia Mono, Consolas</FontFamily>

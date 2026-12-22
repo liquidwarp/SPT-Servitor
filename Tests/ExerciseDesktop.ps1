@@ -486,6 +486,17 @@ try {
             if ($list) { Named $list ([IO.Path]::GetFileName($Source)) }
         }
         $null = Wait-For 'uninstalled archive after import' { Named $window 'Uninstalled' }
+        $list = Named $window 'Select stored archives'
+        $mixed = Named $list ([IO.Path]::GetFileName($Source))
+        if (!(Named $mixed 'Server mod') -or !(Named $mixed 'Client mod')) {
+            throw 'Mixed archive should have both badge letters.'
+        }
+        if ($FromGameFolder) {
+            $client = Named $list 'previous.zip'
+            if (!(Named $client 'Client mod') -or (Named $client 'Server mod')) {
+                throw 'Client-only archive should have just the client badge.'
+            }
+        }
         if ((Named $window 'Copy preview') -or (Test-Path -LiteralPath (Join-Path $Game 'BepInEx/plugins/Fixture/Client.dll'))) {
             throw 'Archives import started an install review or copied a mod file into the game.'
         }
