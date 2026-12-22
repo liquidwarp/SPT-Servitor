@@ -20,7 +20,7 @@ See it as an archive manager with some SPT bells and whistles more than a fully 
 
 To remove installed files, select the archive and click **Uninstall**. **Delete** removes only the stored archive.
 
-## Screenshots
+## Screenshots (slightly outdated, may be missing newest features)
 
 ### Main view
 
