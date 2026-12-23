@@ -124,11 +124,11 @@ function Keep-ArchiveNames([string[]]$paths) {
         Invoke-Control $window 'Keep original'
     }
 }
-function Import-Archive {
+function Import-Archive([string]$path = $Source) {
     $field = Wait-For 'archive path' { $item = Named $window 'Archive path'; if ($item -and $item.Current.IsEnabled) { $item } }
-    $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Source)
+    $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($path)
     Invoke-Control $window 'Import archive'
-    if (!$TestRename) { Keep-ArchiveNames @($Source) }
+    if (!$TestRename) { Keep-ArchiveNames @($path) }
 }
 
 function Select-Archives([string[]]$paths, [string]$damagedPath) {
@@ -534,7 +534,8 @@ try {
         return
     }
     if ($FromGameFolder) {
-        $null = Wait-For 'possible update notice' { Named $window 'This archive may be an update of previous.zip. Of the shared files, 1 changed and 0 stayed the same.' }
+        $notice = 'Possible update of previous.zip. Shared files in the two archives ' + [char]0x2014 + ' 2 different, 0 identical.'
+        $null = Wait-For 'possible update notice' { Named $window $notice }
     }
     $null = Wait-For 'new copy operation' { Named $window ('Copy ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
     if (Named $window ('Create folder ' + [char]0x2192 + ' BepInEx/config/')) { throw 'The copy preview shows a folder creation.' }
@@ -579,11 +580,45 @@ try {
         (Named $window 'Install mode').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     }
     Import-Archive
-    $null = Wait-For 'matching file skipped' { Named $window ('Skip ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
+    $null = Wait-For 'matching file identified' { Named $window ('Already matches ' + [char]0x2192 + ' BepInEx/plugins/Fixture/Client.dll') }
+    if ($FromGameFolder -and (Named $window $notice)) { throw 'Already installed files prompted an update.' }
     Invoke-Control $window 'Skip'
     $null = Wait-For 'single matching review dismissed' { !(Named $window 'Copy preview') }
-    [IO.File]::WriteAllText($client, 'different')
     $extra = Join-Path $Game 'BepInEx/plugins/Fixture/old.dll'
+    if ($FromGameFolder) {
+        $paths = 'BepInEx/plugins/Fixture/Client.dll', 'BepInEx/config/packaged.json'
+        [IO.File]::WriteAllBytes($client, [byte[]]@(9))
+        [IO.File]::WriteAllBytes((Join-Path $Game $paths[1]), [byte[]]@(8))
+        Import-Archive
+        $null = Wait-For 'update comparison' { Named $window $notice }
+        foreach ($path in $paths) {
+            $toggle = RowToggle $path
+            $toggle.Toggle()
+            $null = Wait-For "skip $path" { Named $window ('Skip ' + [char]0x2192 + ' ' + $path) }
+            $toggle.Toggle()
+            $null = Wait-For "reselect $path" { Named $window ('Overwrite ' + [char]0x2192 + ' ' + $path) }
+        }
+        Invoke-Control $window 'Install'
+        $null = Wait-For 'update installed' { Named $window $complete }
+        [IO.File]::WriteAllText($extra, 'old')
+        Import-Archive
+        $null = Wait-For 'only optional cleanup remains' { Named $window 'All archive files match the installed files.' }
+        if ((Named $window $notice) -or !(Named $window 'Optional cleanup preview')) {
+            throw 'Optional cleanup should remain available without an update prompt.'
+        }
+        Invoke-Control $window 'Cancel'
+        $null = Wait-For 'cleanup dismissed' { !(Named $window 'Copy preview') }
+
+        $duplicate = Join-Path (Split-Path -Parent $Source) 'renamed.zip'
+        Copy-Item -LiteralPath $Source -Destination $duplicate
+        Import-Archive $duplicate
+        $null = Wait-For 'only the duplicate notice remains alongside optional cleanup' {
+            Named $window ('Same files as stored archive ' + [IO.Path]::GetFileName($Source) + '.')
+        }
+        Invoke-Control $window 'Cancel'
+        $null = Wait-For 'duplicate review dismissed' { !(Named $window 'Copy preview') }
+    }
+    [IO.File]::WriteAllText($client, 'different')
     [IO.File]::WriteAllText($extra, 'old')
     $folder = 'BepInEx/plugins/Fixture/old-assets'
     $child = "$folder/preset.json"

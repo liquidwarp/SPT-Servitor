@@ -153,7 +153,9 @@ public sealed class DesktopTests
         if (fromGame)
         {
             var archives = Directory.CreateDirectory(Path.Combine(w.Game, "Servitor/archives"));
-            File.Move(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [9] }), Path.Combine(archives.FullName, "previous.zip"));
+            File.Move(w.Zip(new Dictionary<string, byte[]> {
+                [Workspace.Client] = [9], ["BepInEx/config/packaged.json"] = [8]
+            }), Path.Combine(archives.FullName, "previous.zip"));
             var copy = Path.Combine(w.Game, "Servitor.exe");
             File.Copy(executable, copy);
             executable = copy;

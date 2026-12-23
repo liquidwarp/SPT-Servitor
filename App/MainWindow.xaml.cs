@@ -579,21 +579,24 @@ public sealed partial class MainWindow : Window
         review = deployment;
         ServerNotice.IsOpen = deployment.SkipServerModsByDefault;
         bool uninstall = review.Mode == DeploymentMode.Uninstall;
+        // Optional cleanup can make a review partial even when every archive file matches.
+        bool alreadyInstalled = !uninstall && review.Changes.All(c => c.Extra || c.State == FileState.Matching);
         OperationHeading.Text = uninstall ? "Uninstallation" : "Installation";
         AutomationProperties.SetName(Files, uninstall ? "Removal preview" : "Copy preview");
         Status.Text = review.State switch
         {
             _ when uninstall => review.HasActions ? "Review the files to remove." : "All archive files are already absent.",
-            InstallState.Matching => "All archive files match the installed files.",
+            _ when alreadyInstalled => "All archive files match the installed files.",
             InstallState.New => "All archive files are new.",
             _ => "Partial overlap with the installation. Review the files below."
         };
         if (!uninstall && review.ArchiveMatches.Count > 0)
         {
-            ArchiveMessage.Text = string.Join(Environment.NewLine, review.ArchiveMatches.Select(match => match.SameFiles
-                ? $"Same files as {match.Name}."
-                : $"This archive may be an update of {match.Name}. Of the shared files, {match.Changed} changed and {match.Unchanged} stayed the same."));
-            ArchiveNotice.Visibility = Visibility.Visible;
+            var matches = review.ArchiveMatches.Where(match => !alreadyInstalled || match.SameFiles);
+            ArchiveMessage.Text = string.Join(Environment.NewLine, matches.Select(match => match.SameFiles
+                ? $"Same files as stored archive {match.Name}."
+                : $"Possible update of {match.Name}. Shared files in the two archives — {match.Changed} different, {match.Unchanged} identical."));
+            ArchiveNotice.Visibility = ArchiveMessage.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         int files = review.Changes.Count(c => c.State == FileState.ExtraFile);
         int folders = review.Changes.Count(c => c.State == FileState.ExtraDirectory);

@@ -22,7 +22,7 @@ public sealed record Change(string Path, FileState State, FileFingerprint? Befor
     {
         FileState.New => $"Copy → {Path}",
         FileState.Different => $"Overwrite → {Path}",
-        FileState.Matching => $"Skip → {Path}",
+        FileState.Matching => $"Already matches → {Path}",
         FileState.NewDirectory or FileState.NewEmptyDirectory => $"Create folder → {Path}/",
         FileState.RemoveEmptyDirectory => $"Remove empty folder → {Path}/",
         FileState.Remove => $"Remove → {Path}",
