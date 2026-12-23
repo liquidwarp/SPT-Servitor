@@ -55,7 +55,7 @@ public sealed class ArchiveTests
     }
 
     [Fact]
-    public void AuditCombinesStoredPathsAndUsesInstallCleanupScope()
+    public void AuditIgnoresGeneratedFilesInKnownFoldersButReportsLooseFilesAndUnmanagedFolders()
     {
         using var w = new Workspace();
         var library = new ArchiveLibrary(w.Game);
@@ -71,7 +71,7 @@ public sealed class ArchiveTests
         }));
         w.Write("BepInEx/plugins/Fixture/second.dll", "locally modified");
         w.Write(Workspace.Config, "local config");
-        w.Write("BepInEx/plugins/Fixture/old/nested.txt", "extra");
+        var generated = w.Write("BepInEx/plugins/Fixture/old/nested.txt", "extra");
         w.Write("SPT_Runtime/user/mods/Fixture", "file occupying the mod folder");
         w.Write("BepInEx/plugins/Fixture/COPYING.md", "license");
         w.Write("BepInEx/plugins/Fixture/UNLICENSE", "license");
@@ -84,10 +84,72 @@ public sealed class ArchiveTests
         Assert.Empty(report.UnreadableArchives);
         Assert.Equal([Workspace.Client, "BepInEx/plugins/spt/packaged.dll", Workspace.Server],
             report.MissingFiles, StringComparer.OrdinalIgnoreCase);
-        Assert.Equal(["BepInEx/plugins/Fixture/old/nested.txt", "SPT_Runtime/user/mods/Fixture"],
-            report.ExtraFiles, StringComparer.OrdinalIgnoreCase);
-        Assert.Equal("extra", File.ReadAllText(Path.Combine(w.Game, report.ExtraFiles[0])));
+        Assert.Equal(["BepInEx/plugins/Other/", "SPT_Runtime/user/mods/Fixture"], report.UnmanagedPaths);
+        Assert.Equal(["BepInEx/config/loose.cfg"], report.OrphanedConfigs);
+        Assert.Equal("extra", File.ReadAllText(generated));
         Assert.False(File.Exists(Path.Combine(w.Game, Workspace.Client)));
+    }
+
+    [Fact]
+    public void GeneratedClientAndServerFilesOnlyAppearInOptionalCleanup()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        var archive = library.Import(w.Zip(w.Payload()));
+        archive.Preview().Apply();
+        string[] generated = ["BepInEx/plugins/Fixture/settings.cfg", "SPT_Runtime/user/mods/Fixture/config.json", Workspace.Preset];
+        foreach (var path in generated) w.Write(path, "generated");
+
+        var report = library.Audit();
+        Assert.Equal(ArchiveStatus.Installed, Assert.Single(report.Archives).Status);
+        Assert.Empty(report.MissingFiles);
+        Assert.Empty(report.ModifiedFiles);
+        Assert.Empty(report.UnmanagedPaths);
+        Assert.Empty(report.OrphanedConfigs);
+        Assert.Empty(report.Issues);
+
+        foreach (var mode in new[] { DeploymentMode.Install, DeploymentMode.Uninstall })
+        {
+            var preview = archive.Preview(mode);
+            foreach (var path in generated)
+                Assert.Contains(preview.Changes, change => change.Path == path && change.OptionalExtra);
+        }
+    }
+
+    [Fact]
+    public void AuditScansAllModRootsWithoutStoredArchives()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        w.Write("BepInEx/plugins/Loose.dll", "manual");
+        File.WriteAllBytes(w.Write("BepInEx/plugins/Manual/bin/Test.dll", ""), Workspace.PluginDll("BepInEx.Core", "manual.plugin"));
+        w.Write("BepInEx/plugins/Manual/data.txt", "data");
+        w.Write("BepInEx/patchers/Custom.dll", "patch");
+        w.Write("BepInEx/scripts/script.cs", "script");
+        w.Write("BepInEx/config/Manual.Plugin.cfg", "in use");
+        w.Write("BepInEx/config/removed.CFG", "no owner");
+        w.Write("BepInEx/config/Profiles/other.cfg", "nested");
+        w.Write("BepInEx/config/unknown.json", "settings");
+        w.Write(Workspace.Server, "manual");
+        w.Write(Workspace.Preset, "data");
+        w.Write("SPT_Runtime/user/mods/Loose.dll", "manual");
+        w.Write("BepInEx/plugins-backup/other.dll", "outside");
+        w.Write("SPT_Runtime/user/mods/LicenseOnly/LICENSE.txt", "license");
+        w.Write("BepInEx/config/BepInEx.cfg", "stock");
+        w.Write("BepInEx/config/com.bepis.bepinex.configurationmanager.cfg", "stock");
+        foreach (var stock in new[] { "spt", "SPTushonka" })
+        {
+            w.Write($"BepInEx/plugins/{stock}/core.dll", "stock");
+            w.Write($"BepInEx/patchers/{stock}-prepatch.dll", "stock");
+        }
+
+        var report = library.Audit();
+        Assert.Empty(report.Archives);
+        Assert.Empty(report.Issues);
+        Assert.Equal(["BepInEx/config/Profiles/", "BepInEx/config/unknown.json", "BepInEx/patchers/Custom.dll",
+            "BepInEx/plugins/Loose.dll", "BepInEx/plugins/Manual/", "BepInEx/scripts/script.cs",
+            "SPT_Runtime/user/mods/Fixture/", "SPT_Runtime/user/mods/Loose.dll"], report.UnmanagedPaths);
+        Assert.Equal(["BepInEx/config/removed.CFG"], report.OrphanedConfigs);
     }
 
     [Theory]
@@ -131,7 +193,7 @@ public sealed class ArchiveTests
         Assert.Contains(new StoredArchive(firstName, ArchiveStatus.Installed) { HasServer = true, HasClient = true }, report.Archives);
         Assert.Contains(new StoredArchive(otherName, ArchiveStatus.PartiallyInstalled) { HasClient = true }, report.Archives);
         Assert.Equal([(Workspace.Client, otherName)], report.ModifiedFiles);
-        Assert.Single(report.ExtraFiles);
+        Assert.Empty(report.UnmanagedPaths);
 
         using (File.Open(Path.Combine(w.Game, Workspace.Server), FileMode.Open, FileAccess.Read, FileShare.None))
         {
@@ -156,7 +218,10 @@ public sealed class ArchiveTests
         Assert.Throws<ArgumentException>(() => library.DeleteStoredArchive("../" + name));
         Assert.Throws<ArgumentException>(() => library.DeleteStoredArchive(source));
         library.DeleteStoredArchive(name);
-        Assert.Empty(library.Audit().Archives);
+        var report = library.Audit();
+        Assert.Empty(report.Archives);
+        Assert.Equal(["BepInEx/config/packaged.json", "BepInEx/plugins/Fixture/", "SPT_Runtime/user/mods/Fixture/"],
+            report.UnmanagedPaths);
         Assert.True(File.Exists(source));
         Assert.True(File.Exists(Path.Combine(w.Game, Workspace.Client)));
         Assert.Empty(library.Preview(w.Zip(w.Payload())).ArchiveMatches);
@@ -198,7 +263,8 @@ public sealed class ArchiveTests
         var library = new ArchiveLibrary(w.Game);
         library.Preview(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [1] })).Apply();
         library.Preview(w.Zip(new Dictionary<string, byte[]> { [Workspace.Server] = [2] })).Apply();
-        w.Write(Workspace.Preset, "extra");
+        w.Write("SPT_Runtime/user/mods/Other/Server.dll", "manual");
+        w.Write(Workspace.Config, "owner might be in the linked subtree");
         const string relative = "BepInEx/plugins/Fixture/linked";
         var junction = Path.GetFullPath(relative, w.Game);
         Workspace.Run("cmd", "/d", "/c", "mklink", "/J", junction, w.Downloads);
@@ -208,7 +274,8 @@ public sealed class ArchiveTests
             Assert.Equal(2, report.Archives.Count);
             Assert.All(report.Archives, row => Assert.Equal(ArchiveStatus.Installed, row.Status));
             Assert.Contains(relative, Assert.Single(report.Issues));
-            Assert.Equal([Workspace.Preset], report.ExtraFiles);
+            Assert.Empty(report.OrphanedConfigs);
+            Assert.Equal(["SPT_Runtime/user/mods/Other/"], report.UnmanagedPaths);
         }
         finally { Directory.Delete(junction); }
     }
@@ -293,7 +360,7 @@ public sealed class ArchiveTests
         Assert.Contains(new StoredArchive(Path.GetFileName(first.Path), ArchiveStatus.Installed) { HasClient = true }, report.Archives);
         Assert.Contains(new StoredArchive(Path.GetFileName(other.Path), ArchiveStatus.Uninstalled) { HasClient = true }, report.Archives);
         Assert.Empty(report.MissingFiles);
-        Assert.Equal([folder + "/player.json"], report.ExtraFiles);
+        Assert.Empty(report.UnmanagedPaths);
     }
 
     [Fact]

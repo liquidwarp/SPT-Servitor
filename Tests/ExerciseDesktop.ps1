@@ -475,6 +475,9 @@ try {
     if (!$CloseDuringInstall -and !$ClientOnly) {
         if ($FromGameFolder) { Import-Archive }
         else {
+            $dash = [char]0x2014
+            $null = Wait-For 'unmanaged folder before import' { Named $window "Unmanaged $dash BepInEx/plugins/Removal/" }
+            $null = Wait-For 'orphaned config before import' { Named $window "Orphaned $dash BepInEx/config/removed.cfg" }
             $damaged = Join-Path (Split-Path -Parent $Source) 'Damaged.zip'
             Select-Archives @($Source) -DamagedPath $damaged
             $null = Wait-For 'failed import in Archives' {

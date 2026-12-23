@@ -7,9 +7,11 @@ public static class GamePaths
     private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
     internal static readonly StringComparer Comparer = StringComparer.OrdinalIgnoreCase;
     internal const string ServerMods = "SPT_Runtime/user/mods";
+    internal const string Plugins = "BepInEx/plugins";
+    internal const string Config = "BepInEx/config";
     internal static readonly string[] ClientMods =
-        ["BepInEx/plugins", "BepInEx/patchers", "BepInEx/config", "BepInEx/scripts"];
-    private static readonly string[] ModRoots = [.. ClientMods, ServerMods];
+        [Plugins, "BepInEx/patchers", Config, "BepInEx/scripts"];
+    internal static readonly string[] ModRoots = [.. ClientMods, ServerMods];
 
     internal static bool IsServerMod(string path) => Comparer.Equals(path, ServerMods) || Under(path, ServerMods);
 
@@ -31,6 +33,13 @@ public static class GamePaths
     internal static bool InStockPluginFolder(string path) =>
         Comparer.Equals(path, "BepInEx/plugins/spt") || Under(path, "BepInEx/plugins/spt") ||
         Comparer.Equals(path, "BepInEx/plugins/sptushonka") || Under(path, "BepInEx/plugins/sptushonka");
+
+    internal static bool IsStockFile(string path) =>
+        InStockPluginFolder(path) ||
+        Comparer.Equals(path, "BepInEx/patchers/spt-prepatch.dll") ||
+        Comparer.Equals(path, "BepInEx/patchers/sptushonka-prepatch.dll") ||
+        Comparer.Equals(path, "BepInEx/config/BepInEx.cfg") ||
+        Comparer.Equals(path, "BepInEx/config/com.bepis.bepinex.configurationmanager.cfg");
 
     private static bool IsModFolder(string path)
     {

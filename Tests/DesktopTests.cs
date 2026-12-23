@@ -141,6 +141,7 @@ public sealed class DesktopTests
                 ["selected.ini"] = [3]
             }), Path.Combine(w.Downloads, "Transition.zip"));
             w.Write("BepInEx/plugins/Transition/asset", "original");
+            w.Write("BepInEx/config/removed.cfg", "orphaned");
             w.Write("occupied", "keep");
             const string removal = "BepInEx/plugins/Removal/mod.ini";
             File.Move(w.Zip(new Dictionary<string, byte[]> { [removal] = "remove"u8.ToArray() }), Path.Combine(w.Downloads, "Removal.zip"));

@@ -6,7 +6,7 @@ namespace Servitor.Tests;
 public sealed class PluginConfigTests
 {
     [Fact]
-    public void AuditReportsOnlyConfigsOwnedExclusivelyByAbsentPlugins()
+    public void AuditChecksConfigOwnershipEvenWithoutAnArchiveForThePlugin()
     {
         using var w = new Workspace();
         var library = new ArchiveLibrary(w.Game);
@@ -18,10 +18,11 @@ public sealed class PluginConfigTests
         w.Write(Workspace.Config, "player settings");
         w.Write("BepInEx/config/shared.cfg", "in use");
         w.Write("BepInEx/config/BepInEx.cfg", "global settings");
-        w.Write("BepInEx/config/unrelated.cfg", "unknown owner");
+        const string unrelated = "BepInEx/config/unrelated.cfg";
+        w.Write(unrelated, "unknown owner");
         const string packaged = "BepInEx/config/packaged.cfg";
         library.Preview(w.Zip(new Dictionary<string, byte[]> { [packaged] = [1] })).Apply();
-        Assert.Empty(library.Audit().ExtraFiles);
+        Assert.Equal([unrelated], library.Audit().OrphanedConfigs);
 
         imported.Preview(DeploymentMode.Uninstall).Apply();
         File.Delete(source);
@@ -29,17 +30,18 @@ public sealed class PluginConfigTests
         File.WriteAllBytes(otherDll, Workspace.PluginDll("BepInEx", "shared"));
         var report = library.Audit();
         Assert.Empty(report.MissingFiles);
-        Assert.Equal([Workspace.Config], report.ExtraFiles);
+        Assert.Equal([Workspace.Config, unrelated], report.OrphanedConfigs);
+        Assert.Equal(["BepInEx/plugins/Renamed.dll"], report.UnmanagedPaths);
         using (File.Open(otherDll, FileMode.Open, FileAccess.Read, FileShare.None))
         {
             var locked = library.Audit();
-            Assert.Empty(locked.ExtraFiles);
+            Assert.Empty(locked.OrphanedConfigs);
             Assert.Contains("BepInEx/plugins/Renamed.dll", Assert.Single(locked.Issues));
         }
         Assert.Empty(library.Audit().Issues);
-        Assert.Equal([Workspace.Config], library.Audit().ExtraFiles);
+        Assert.Equal([Workspace.Config, unrelated], library.Audit().OrphanedConfigs);
         File.Delete(otherDll);
-        Assert.Equal([Workspace.Config, "BepInEx/config/shared.cfg"], new ArchiveLibrary(w.Game).Audit().ExtraFiles);
+        Assert.Equal([Workspace.Config, "BepInEx/config/shared.cfg", unrelated], new ArchiveLibrary(w.Game).Audit().OrphanedConfigs);
     }
 
     [Theory]

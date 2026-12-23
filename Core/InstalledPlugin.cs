@@ -6,20 +6,10 @@ namespace Servitor.Core;
 
 internal sealed record InstalledPlugin(string Dll, string Id, string Name, string Version)
 {
-    internal string ConfigPath => $"BepInEx/config/{Id}.cfg";
+    internal string ConfigPath => $"{GamePaths.Config}/{Id}.cfg";
 
-    internal static bool IsPluginDll(string path) => GamePaths.Under(path, "BepInEx/plugins") &&
+    internal static bool IsPluginDll(string path) => GamePaths.Under(path, GamePaths.Plugins) &&
         path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
-
-    internal static IReadOnlyList<string> ReadArchiveConfigs(Release release)
-    {
-        var configs = new HashSet<string>(GamePaths.Comparer);
-        VisitArchiveDlls(release, IsPluginDll, (path, dll) =>
-        {
-            foreach (var plugin in ReadFile(path, dll)) configs.Add(plugin.ConfigPath);
-        });
-        return configs.ToArray();
-    }
 
     internal static void VisitArchiveDlls(Release release, Func<string, bool> include, Action<string, string> visit)
     {

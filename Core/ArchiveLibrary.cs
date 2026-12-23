@@ -26,10 +26,12 @@ public sealed record StoredArchive(string Name, ArchiveStatus Status)
 }
 
 public sealed record AuditReport(int ArchivesChecked, IReadOnlyList<string> MissingFiles,
-    IReadOnlyList<string> ExtraFiles, IReadOnlyList<string> UnreadableArchives)
+    IReadOnlyList<string> UnreadableArchives)
 {
     public IReadOnlyList<StoredArchive> Archives { get; init; } = [];
     public IReadOnlyList<(string Path, string Archive)> ModifiedFiles { get; init; } = [];
+    public IReadOnlyList<string> UnmanagedPaths { get; init; } = [];
+    public IReadOnlyList<string> OrphanedConfigs { get; init; } = [];
     public IReadOnlyList<string> Issues { get; init; } = [];
 }
 
@@ -58,9 +60,6 @@ public sealed class ArchiveLibrary
 
         public bool HasServer { get; } = Release.HasFilesUnder(GamePaths.ServerMods);
         public bool HasClient { get; } = GamePaths.ClientMods.Any(Release.HasFilesUnder);
-
-        private IReadOnlyList<string>? pluginConfigs;
-        public IReadOnlyList<string> PluginConfigs => pluginConfigs ??= InstalledPlugin.ReadArchiveConfigs(Release);
     }
 
     private readonly Dictionary<string, StoredManifest> manifests = new(GamePaths.Comparer);
@@ -174,11 +173,8 @@ public sealed class ArchiveLibrary
         var modFolders = new HashSet<string>(GamePaths.Comparer);
         var missing = new SortedSet<string>(GamePaths.Comparer);
         var modified = new List<(string Path, string Archive)>();
-        var uninstalled = new List<StoredManifest>();
         var archives = CompareArchives(installed, (file, manifest, status) =>
         {
-            if (status == ArchiveStatus.Uninstalled)
-                uninstalled.Add(manifest);
             if (status == ArchiveStatus.PartiallyInstalled)
             {
                 foreach (var (path, expected) in manifest.Release.Files)
@@ -190,89 +186,96 @@ public sealed class ArchiveLibrary
                 foreach (var folder in manifest.Release.EmptyFolders)
                     if (installed[folder + "/"].Missing) missing.Add(folder + "/");
             }
-            if (status is ArchiveStatus.Installed or ArchiveStatus.PartiallyInstalled)
+            if (status != ArchiveStatus.Uninstalled)
                 modFolders.UnionWith(manifest.Release.Folders.Where(GamePaths.IsCleanupRoot));
         });
-        var extra = new List<string>();
-        var issues = new SortedSet<string>(GamePaths.Comparer);
-        foreach (var folder in modFolders)
-        {
-            VisitAuditFiles(folder, recursive: true,
-                path => { if (!installed.ContainsKey(path) && !GamePaths.IsLicenseFile(path)) extra.Add(path); },
-                path => issues.Add($"Could not scan {path}."));
-        }
+
+        var scan = ScanModFolders(installed, modFolders);
         var unreadable = archives.Where(a => a.Status == ArchiveStatus.UnreadableArchive).Select(a => a.Name).ToList();
-        if (uninstalled.Count > 0)
-            extra.AddRange(FindUninstalledConfigs(uninstalled, installed, unreadable, issues));
-        extra.Sort(GamePaths.Comparer);
-        return new(archives.Count - unreadable.Count, missing.ToArray(), extra, unreadable)
+        return new(archives.Count - unreadable.Count, missing.ToArray(), unreadable)
         {
             Archives = archives,
             ModifiedFiles = modified.OrderBy(file => file.Path, GamePaths.Comparer).ToArray(),
-            Issues = issues.ToArray()
+            UnmanagedPaths = scan.UnmanagedPaths,
+            OrphanedConfigs = scan.OrphanedConfigs,
+            Issues = scan.Issues
         };
     }
 
-    private void VisitAuditFiles(string relative, bool recursive, Action<string> visitFile, Action<string> skipped)
+    private (string[] UnmanagedPaths, string[] OrphanedConfigs, string[] Issues) ScanModFolders(
+        Dictionary<string, InstalledFile> installed, HashSet<string> modFolders)
+    {
+        var unmanaged = new SortedSet<string>(GamePaths.Comparer);
+        var configs = new SortedSet<string>(GamePaths.Comparer);
+        var pluginDlls = new List<string>();
+        bool pluginScanComplete = true;
+        var issues = new SortedSet<string>(GamePaths.Comparer);
+        foreach (var root in GamePaths.ModRoots)
+        {
+            VisitAuditFiles(root, path =>
+            {
+                // Even stock and manually installed plugins can own generated configs.
+                if (InstalledPlugin.IsPluginDll(path)) pluginDlls.Add(path);
+                if (installed.ContainsKey(path) || GamePaths.IsStockFile(path) || GamePaths.IsLicenseFile(path)) return;
+
+                int slash = path.IndexOf('/', root.Length + 1);
+                if (slash >= 0)
+                {
+                    // Known mods can generate their own settings and data at runtime.
+                    if (!modFolders.Contains(path[..slash])) unmanaged.Add(path[..(slash + 1)]);
+                }
+                else if (root == GamePaths.Config && path.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase))
+                    configs.Add(path);
+                else unmanaged.Add(path);
+            }, path =>
+            {
+                issues.Add($"Could not scan {path}.");
+                if (root == GamePaths.Plugins) pluginScanComplete = false;
+            });
+        }
+
+        var orphaned = pluginScanComplete ? FindOrphanedConfigs(configs, pluginDlls, issues) : [];
+        return (unmanaged.ToArray(), orphaned, issues.ToArray());
+    }
+
+    private string[] FindOrphanedConfigs(SortedSet<string> configs, List<string> pluginDlls, SortedSet<string> issues)
+    {
+        foreach (var dll in pluginDlls)
+        {
+            if (configs.Count == 0) break;
+            bool unreadable = false;
+            var plugins = InstalledPlugin.Read(Game, dll, _ => unreadable = true);
+            if (unreadable)
+            {
+                issues.Add($"Could not verify config ownership at {dll}.");
+                return [];
+            }
+            foreach (var plugin in plugins) configs.Remove(plugin.ConfigPath);
+        }
+        return configs.ToArray();
+    }
+
+    private void VisitAuditFiles(string relative, Action<string> visitFile, Action<string> skipped)
     {
         try
         {
             var path = GamePaths.Target(Game, relative);
             if (!File.GetAttributes(path).HasFlag(FileAttributes.Directory))
             {
-                visitFile(relative);
+                skipped(relative);
                 return;
             }
             foreach (var entry in new DirectoryInfo(path).EnumerateFileSystemInfos())
             {
                 var child = relative + "/" + entry.Name;
-                if (entry is DirectoryInfo && !recursive) continue;
                 if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) skipped(child);
-                else if (entry is DirectoryInfo) VisitAuditFiles(child, recursive, visitFile, skipped);
+                else if (entry is DirectoryInfo) VisitAuditFiles(child, visitFile, skipped);
                 else visitFile(child);
             }
         }
         catch (FileNotFoundException) { }
         catch (DirectoryNotFoundException) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { skipped(relative); }
-    }
-
-    private IEnumerable<string> FindUninstalledConfigs(List<StoredManifest> uninstalled,
-        Dictionary<string, InstalledFile> installed, List<string> unreadable, SortedSet<string> issues)
-    {
-        var configs = new HashSet<string>(GamePaths.Comparer);
-        VisitAuditFiles("BepInEx/config", recursive: false, path =>
-        {
-            if (path.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase) && !installed.ContainsKey(path)) configs.Add(path);
-        }, path => issues.Add($"Could not scan {path}."));
-        if (configs.Count == 0) return [];
-
-        var candidates = new HashSet<string>(GamePaths.Comparer);
-        foreach (var manifest in uninstalled)
-        {
-            try { candidates.UnionWith(manifest.PluginConfigs); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
-                InvalidDataException or SharpCompressException or NotSupportedException)
-            {
-                unreadable.Add(Path.GetFileName(manifest.Release.Archive));
-            }
-        }
-        candidates.IntersectWith(configs);
-        if (candidates.Count == 0) return [];
-        bool ownershipComplete = true;
-        VisitAuditFiles("BepInEx/plugins", recursive: true, path =>
-        {
-            if (!InstalledPlugin.IsPluginDll(path) || candidates.Count == 0) return;
-            foreach (var plugin in InstalledPlugin.Read(Game, path, UnknownOwner))
-                candidates.Remove(plugin.ConfigPath);
-        }, UnknownOwner);
-        return ownershipComplete ? candidates : [];
-
-        void UnknownOwner(string path)
-        {
-            ownershipComplete = false;
-            issues.Add($"Could not verify config ownership at {path}.");
-        }
     }
 
     public Deployment Preview(string archive, DeploymentMode mode = DeploymentMode.Install) => Import(archive).Preview(mode);
