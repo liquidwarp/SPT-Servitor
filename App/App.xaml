@@ -19,6 +19,10 @@
                     <SolidColorBrush x:Key="ConsoleWarning" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="ServerBadge" Color="#FFBD70"/>
                     <SolidColorBrush x:Key="ClientBadge" Color="#77CEFF"/>
+                    <SolidColorBrush x:Key="ArchiveInstalled" Color="#85E3A3"/>
+                    <SolidColorBrush x:Key="ArchiveUninstalled" Color="#B2C4D8"/>
+                    <SolidColorBrush x:Key="ArchivePartial" Color="#FFD080"/>
+                    <SolidColorBrush x:Key="ArchiveWarning" Color="#FFA6A6"/>
 
                     <Color x:Key="SystemAccentColor">#666666</Color>
                     <Color x:Key="SystemAccentColorLight1">#CECECE</Color>
@@ -47,6 +51,10 @@
                     <SolidColorBrush x:Key="ConsoleWarning" Color="{ThemeResource SystemColorWindowTextColor}"/>
                     <StaticResource x:Key="ServerBadge" ResourceKey="ConsoleText"/>
                     <StaticResource x:Key="ClientBadge" ResourceKey="ConsoleText"/>
+                    <StaticResource x:Key="ArchiveInstalled" ResourceKey="ConsoleText"/>
+                    <StaticResource x:Key="ArchiveUninstalled" ResourceKey="ConsoleText"/>
+                    <StaticResource x:Key="ArchivePartial" ResourceKey="ConsoleText"/>
+                    <StaticResource x:Key="ArchiveWarning" ResourceKey="ConsoleText"/>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
             <FontFamily x:Key="ContentControlThemeFontFamily">Cascadia Mono, Consolas</FontFamily>

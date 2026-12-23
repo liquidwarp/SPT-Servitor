@@ -32,6 +32,15 @@ public sealed partial class MainWindow : Window
 
     private static Visibility WhenEmpty(int count) => count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
+    internal static Brush StatusBrush(ArchiveStatus status) => (Brush)Application.Current.Resources[status switch
+    {
+        ArchiveStatus.Installed => "ArchiveInstalled",
+        ArchiveStatus.Uninstalled => "ArchiveUninstalled",
+        ArchiveStatus.PartiallyInstalled => "ArchivePartial",
+        ArchiveStatus.UnreadableArchive or ArchiveStatus.StatusUnavailable => "ArchiveWarning",
+        _ => "ConsoleMuted"
+    }];
+
     private sealed class ImportBatch(int selected, DeploymentMode mode, List<ImportedArchive> archives, List<string> issues)
     {
         public int Selected { get; } = selected;
@@ -165,7 +174,7 @@ public sealed partial class MainWindow : Window
         ServerNotice.IsOpen = false;
         CleanupNotice.IsOpen = false;
         BatchHeading.Visibility = BatchIssues.Visibility = Visibility.Collapsed;
-        Status.Text = message;
+        Output.Text = message;
     }
 
     private async void ChooseGame(object sender, RoutedEventArgs e) => await Run(async () =>
@@ -189,7 +198,7 @@ public sealed partial class MainWindow : Window
             await ShowReport();
             return;
         }
-        Status.Text = library.UnreadableArchives.Count == 0 ? "" :
+        Output.Text = library.UnreadableArchives.Count == 0 ? "" :
             $"Could not read {string.Join(", ", library.UnreadableArchives)} while loading stored archives.";
     }
 
@@ -209,13 +218,13 @@ public sealed partial class MainWindow : Window
             LaunchButton.Content = "Cancel wait";
             ToolTipService.SetToolTip(LaunchButton, "Stop waiting and leave the server running.");
             UpdateButtons();
-            Status.Text = "Waiting for the SPT server to be ready…";
-            try { Status.Text = await SptLaunch.StartAsync(library.Game, wait.Token); }
+            Output.Text = "Waiting for the SPT server to be ready…";
+            try { Output.Text = await SptLaunch.StartAsync(library.Game, wait.Token); }
             catch (OperationCanceledException) when (wait.IsCancellationRequested)
             {
-                Status.Text = "Stopped waiting. Servitor did not start the launcher.";
+                Output.Text = "Stopped waiting. Servitor did not start the launcher.";
             }
-            catch (Exception error) { Status.Text = $"Could not launch SPT. {error.Message}"; }
+            catch (Exception error) { Output.Text = $"Could not launch SPT. {error.Message}"; }
             finally
             {
                 launchWait = null;
@@ -319,7 +328,7 @@ public sealed partial class MainWindow : Window
         var revision = current.ArchiveRevision;
         if (cachedReport == null || auditedArchiveRevision != revision)
         {
-            Status.Text = "Loading...";
+            Output.Text = "Loading...";
             var fresh = await Task.Run(current.Audit);
             AuditArchives.ItemsSource = fresh.Archives;
             AuditFindings.ItemsSource = fresh.MissingFiles.Select(path => $"Missing — {path}")
@@ -330,7 +339,7 @@ public sealed partial class MainWindow : Window
             auditedArchiveRevision = revision;
         }
         var report = cachedReport;
-        Status.Text = $"{report.ArchivesChecked} {(report.ArchivesChecked == 1 ? "archive" : "archives")} checked" +
+        Output.Text = $"{report.ArchivesChecked} {(report.ArchivesChecked == 1 ? "archive" : "archives")} checked" +
             $" · {report.MissingFiles.Count} missing · {report.ModifiedFiles.Count} modified" +
             $" · {report.UnmanagedPaths.Count} unmanaged · {report.OrphanedConfigs.Count} orphaned";
         if (report.UnreadableArchives.Count > 0)
@@ -464,7 +473,7 @@ public sealed partial class MainWindow : Window
         for (int i = 0; i < paths.Count; i++)
         {
             var path = paths[i];
-            Status.Text = $"Importing {i + 1} of {paths.Count} · {Path.GetFileName(path)}";
+            Output.Text = $"Importing {i + 1} of {paths.Count} · {Path.GetFileName(path)}";
             try
             {
                 var archive = await library!.ImportAsync(path, ChooseArchiveName);
@@ -477,7 +486,7 @@ public sealed partial class MainWindow : Window
         {
             await ShowReport();
             var summary = $"{imported.Count} of {total} imported";
-            Status.Text = Status.Text.Length == 0 ? summary : $"{summary} · {Status.Text}";
+            Output.Text = Output.Text.Length == 0 ? summary : $"{summary} · {Output.Text}";
             ShowIssues(issues);
             return;
         }
@@ -551,7 +560,7 @@ public sealed partial class MainWindow : Window
         try
         {
             await ShowReport();
-            if (message.Length > 0) Status.Text = message;
+            if (message.Length > 0) Output.Text = message;
             if (offset > 0)
             {
                 AuditArchives.UpdateLayout();
@@ -583,7 +592,7 @@ public sealed partial class MainWindow : Window
         bool alreadyInstalled = !uninstall && review.Changes.All(c => c.Extra || c.State == FileState.Matching);
         OperationHeading.Text = uninstall ? "Uninstallation" : "Installation";
         AutomationProperties.SetName(Files, uninstall ? "Removal preview" : "Copy preview");
-        Status.Text = review.State switch
+        Output.Text = review.State switch
         {
             _ when uninstall => review.HasActions ? "Review the files to remove." : "All archive files are already absent.",
             _ when alreadyInstalled => "All archive files match the installed files.",
@@ -723,7 +732,7 @@ public sealed partial class MainWindow : Window
             bool replaceConflicts = installRows.Any(row => row.Selected && row.Change.RequiredRemoval);
             var name = Path.GetFileName(batch == null ? ArchivePath.Text : batch.Archives[batch.Index].Path);
             bool uninstall = deployment.Mode == DeploymentMode.Uninstall;
-            Status.Text = $"{(uninstall ? "Uninstalling" : "Installing")} {name}…";
+            Output.Text = $"{(uninstall ? "Uninstalling" : "Installing")} {name}…";
             installing = true;
             cachedReport = null;
             try

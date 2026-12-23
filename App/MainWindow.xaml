@@ -37,7 +37,8 @@
                             </Grid>
                         </Grid>
                         <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
-                        <TextBlock Grid.Column="2" Text="{x:Bind StatusLabel}" Foreground="{ThemeResource ConsoleMuted}"
+                        <TextBlock Grid.Column="2" Text="{x:Bind StatusLabel}" IsColorFontEnabled="False"
+                                   Foreground="{x:Bind local:MainWindow.StatusBrush(Status)}"
                                    ToolTipService.ToolTip="{x:Bind WarningToolTip}" AutomationProperties.Name="{x:Bind StatusText}"
                                    AutomationProperties.HelpText="{x:Bind WarningDetail}"/>
                     </Grid>
@@ -227,8 +228,8 @@
                   Padding="12,7" BorderBrush="{ThemeResource ConsoleAccent}" BorderThickness="3,0,0,0">
                 <TextBlock Text="OUTPUT" Style="{StaticResource ConsoleLabel}"/>
                 <TextBlock Grid.Column="1" Text="Ready." Foreground="{ThemeResource ConsoleText}" VerticalAlignment="Center"
-                           Visibility="{x:Bind local:MainWindow.WhenEmpty(Status.Text.Length), Mode=OneWay}"/>
-                <TextBlock x:Name="Status" Grid.Column="1" Foreground="{ThemeResource ConsoleText}"
+                           Visibility="{x:Bind local:MainWindow.WhenEmpty(Output.Text.Length), Mode=OneWay}"/>
+                <TextBlock x:Name="Output" Grid.Column="1" Foreground="{ThemeResource ConsoleText}"
                            AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" VerticalAlignment="Center"/>
             </Grid>
         </Grid>
