@@ -135,6 +135,7 @@ public sealed class DesktopTests
                 File.Move(w.Zip(new Dictionary<string, byte[]> { ["batch.ini"] = bytes }), Path.Combine(w.Downloads, name));
             File.WriteAllText(Path.Combine(w.Downloads, "Damaged.zip"), "invalid");
             File.Move(w.Zip(new Dictionary<string, byte[]> { [Workspace.Client] = [9] }), Path.Combine(w.Downloads, "Partial.zip"));
+            File.Move(w.Zip(new Dictionary<string, byte[]> { ["SPT_Runtime/user/mods/Other/Mod.dll"] = [8] }), Path.Combine(w.Downloads, "Server.zip"));
             File.Move(w.Zip(new Dictionary<string, byte[]> { ["occupied/file"] = [1] }), Path.Combine(w.Downloads, "Blocked.zip"));
             File.Move(w.Zip(new Dictionary<string, byte[]> {
                 ["BepInEx/plugins/Transition/asset/first"] = [1], ["BepInEx/plugins/Transition/asset/second"] = [2],

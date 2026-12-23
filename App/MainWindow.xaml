@@ -148,14 +148,18 @@
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <Grid Style="{StaticResource ConsolePanel}" RowDefinitions="Auto,*">
-                                <Grid Style="{StaticResource PanelHeader}" ColumnDefinitions="*,Auto">
+                                <Grid Style="{StaticResource PanelHeader}" ColumnDefinitions="*,Auto,Auto">
                                     <TextBlock Text="Stored archives" Style="{StaticResource PaneTitle}" TextTrimming="CharacterEllipsis"/>
-                                    <DropDownButton x:Name="AuditSelection" Grid.Column="1" Content="Selection">
+                                    <Button x:Name="ToggleAudit" Grid.Column="1" MinWidth="112" Content="Select all" Click="ToggleAllAudit"/>
+                                    <DropDownButton x:Name="AuditSelection" Grid.Column="2" Content="Selection">
                                         <DropDownButton.Flyout>
                                             <MenuFlyout>
-                                                <MenuFlyoutItem x:Name="ToggleAudit" Text="Select all" Click="ToggleAllAudit"/>
-                                                <MenuFlyoutItem x:Name="SelectInstalled" Text="Select installed" Click="SelectAuditStatus"/>
-                                                <MenuFlyoutItem Text="Select uninstalled" Click="SelectAuditStatus"/>
+                                                <MenuFlyoutItem Text="Select installed" Click="SelectInstalled"/>
+                                                <MenuFlyoutItem Text="Select uninstalled" Click="SelectUninstalled"/>
+                                                <MenuFlyoutSeparator/>
+                                                <MenuFlyoutItem Text="Select client-only mods" Click="SelectClientOnly"/>
+                                                <MenuFlyoutItem Text="Select server-only mods" Click="SelectServerOnly"/>
+                                                <MenuFlyoutItem Text="Select server &amp; client mods" Click="SelectBoth"/>
                                             </MenuFlyout>
                                         </DropDownButton.Flyout>
                                     </DropDownButton>
@@ -182,9 +186,14 @@
                                            IsHitTestVisible="False" Text="No findings to display."/>
                             </Grid>
                             <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="AuditInstall" Content="Install" Click="ReviewAuditArchives"/>
-                                <Button x:Name="AuditUninstall" Content="Uninstall" Click="ReviewAuditArchives"/>
-                                <Button x:Name="AuditDelete" Content="Delete" Click="DeleteAuditArchives"/>
+                                <Button x:Name="AuditInstall" Content="Install" Click="ReviewAuditArchives"
+                                        Foreground="{ThemeResource ArchiveInstalled}"/>
+                                <Button x:Name="AuditUninstall" Content="Uninstall" Click="ReviewAuditArchives"
+                                        Foreground="{ThemeResource ArchiveUninstalled}"/>
+                                <Button x:Name="AuditDelete" Content="Delete" Click="DeleteAuditArchives"
+                                        Foreground="{ThemeResource ArchiveWarning}"/>
+                                <Button x:Name="AuditExport" Content="Export…" Click="ExportAuditArchives"
+                                        ToolTipService.ToolTip="Save the selected archives together in a ZIP file."/>
                             </StackPanel>
                         </Grid>
 

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using SharpCompress.Common;
 
 namespace Servitor.Core;
@@ -88,6 +89,32 @@ public sealed class ArchiveLibrary
     {
         if (Path.GetFileName(name) != name) throw new ArgumentException("Select a stored archive filename.", nameof(name));
         return GamePaths.Target(Game, $"{Deployment.ArchivesFolder}/{name}");
+    }
+
+    public void ExportArchives(IReadOnlyList<string> names, string destination)
+    {
+        if (names.Count == 0) throw new ArgumentException("Select at least one archive.", nameof(names));
+        destination = Path.GetFullPath(destination);
+        if (!GamePaths.Comparer.Equals(Path.GetExtension(destination), ".zip"))
+            throw new InvalidDataException("Choose a ZIP filename ending in .zip.");
+        GamePaths.CheckLinks(destination);
+        var folder = Path.GetDirectoryName(destination)!;
+        if (GamePaths.Comparer.Equals(folder, GamePaths.Target(Game, Deployment.ArchivesFolder)))
+            throw new IOException("Choose a location outside the stored archive folder.");
+
+        // Finish the ZIP before replacing any previous export.
+        var temporary = Path.Combine(folder, $"{Guid.NewGuid():N}.tmp");
+        var zip = ZipFile.Open(temporary, ZipArchiveMode.Create);
+        try
+        {
+            using (zip)
+            {
+                foreach (var name in names)
+                    zip.CreateEntryFromFile(StoredArchivePath(name), name, CompressionLevel.NoCompression);
+            }
+            File.Move(temporary, destination, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
     }
 
     public void DeleteStoredArchive(string name)

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using Servitor.Core;
 using Xunit;
 
@@ -204,6 +205,57 @@ public sealed class ArchiveTests
         }
         first.Preview(DeploymentMode.Uninstall).Apply();
         Assert.All(library.Audit().Archives, row => Assert.Equal(ArchiveStatus.Uninstalled, row.Status));
+    }
+
+    [Fact]
+    public void ExportPreservesSelectedZipAndSevenZipFilesUnderTheirStoredNames()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        var source = w.Zip(w.Payload());
+        var other = Path.Combine(w.Downloads, "Another mod.7z");
+        Workspace.Run(SevenZip.FindExecutable(), "a", other, w.Write("asset.txt", "example"));
+        var first = library.Import(source).Path;
+        var second = library.Import(other).Path;
+        library.Import(w.Zip(w.Payload(update: true)));
+        var revision = library.ArchiveRevision;
+        var destination = Path.Combine(w.Downloads, "Mods.zip");
+        File.WriteAllText(destination, "previous export");
+
+        library.ExportArchives([Path.GetFileName(first), Path.GetFileName(second)], destination);
+
+        using var zip = ZipFile.OpenRead(destination);
+        Assert.Equal(2, zip.Entries.Count);
+        foreach (var path in new[] { first, second })
+        {
+            var entry = Assert.Single(zip.Entries, e => e.FullName == Path.GetFileName(path));
+            using var contents = new MemoryStream();
+            using var stream = entry.Open();
+            stream.CopyTo(contents);
+            Assert.Equal(File.ReadAllBytes(path), contents.ToArray());
+        }
+        Assert.Equal(revision, library.ArchiveRevision);
+        Assert.Equal(3, library.ListArchives().Count);
+    }
+
+    [Fact]
+    public void FailedExportPreservesTheLibraryAndPreviousExportAndRemovesTemporaryFiles()
+    {
+        using var w = new Workspace();
+        var library = new ArchiveLibrary(w.Game);
+        var source = w.Zip(w.Payload());
+        var stored = library.Import(source).Path;
+        var name = Path.GetFileName(stored);
+        var destination = Path.Combine(w.Downloads, "Mods.zip");
+        File.WriteAllText(destination, "previous export");
+
+        Assert.Throws<FileNotFoundException>(() => library.ExportArchives([name, "Missing.zip"], destination));
+        Assert.Throws<ArgumentException>(() => library.ExportArchives(["../outside.zip"], destination));
+        Assert.Throws<ArgumentException>(() => library.ExportArchives([], destination));
+        Assert.Throws<IOException>(() => library.ExportArchives([name], stored));
+        Assert.Equal("previous export", File.ReadAllText(destination));
+        Assert.Equal(2, Directory.GetFiles(w.Downloads).Length);
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(stored));
     }
 
     [Fact]

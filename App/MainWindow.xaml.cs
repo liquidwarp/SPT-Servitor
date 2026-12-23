@@ -22,7 +22,7 @@ public sealed partial class MainWindow : Window
     private Deployment? review;
     private bool busy;
     private CancellationTokenSource? launchWait;
-    private bool installing;
+    private bool deferClose;
     private bool closeRequested;
     private PreviewRow[] installRows = [];
     private PreviewRow[] extraRows = [];
@@ -67,7 +67,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += (_, args) =>
         {
             launchWait?.Cancel();
-            if (!installing) return;
+            if (!deferClose) return;
             args.Cancel = true;
             closeRequested = true;
         };
@@ -130,6 +130,7 @@ public sealed partial class MainWindow : Window
             UpdateButtons();
             Actions.Visibility = review == null ? Visibility.Collapsed : Visibility.Visible;
         }
+        if (closeRequested) Close();
     }
 
     private void UpdateButtons()
@@ -242,27 +243,32 @@ public sealed partial class MainWindow : Window
 
     private void ToggleAllAudit(object sender, RoutedEventArgs e)
     {
-        if (AuditArchives.SelectedItems.Count == AuditArchives.Items.Count) AuditArchives.SelectedItems.Clear();
+        if (AuditArchives.SelectedItems.Count > 0) AuditArchives.SelectedItems.Clear();
         else AuditArchives.SelectAll();
     }
 
     private void AuditSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateAuditButtons();
 
-    private void SelectAuditStatus(object sender, RoutedEventArgs e)
+    private void SelectInstalled(object sender, RoutedEventArgs e) => SelectAuditArchives(a => a.Status == ArchiveStatus.Installed);
+    private void SelectUninstalled(object sender, RoutedEventArgs e) => SelectAuditArchives(a => a.Status == ArchiveStatus.Uninstalled);
+    private void SelectClientOnly(object sender, RoutedEventArgs e) => SelectAuditArchives(a => a.ClientOnly);
+    private void SelectServerOnly(object sender, RoutedEventArgs e) => SelectAuditArchives(a => a.ServerOnly);
+    private void SelectBoth(object sender, RoutedEventArgs e) => SelectAuditArchives(a => a.HasBoth);
+
+    private void SelectAuditArchives(Func<StoredArchive, bool> matches)
     {
-        var status = ReferenceEquals(sender, SelectInstalled) ? ArchiveStatus.Installed : ArchiveStatus.Uninstalled;
         AuditArchives.SelectedItems.Clear();
         foreach (StoredArchive archive in AuditArchives.Items)
-            if (archive.Status == status) AuditArchives.SelectedItems.Add(archive);
+            if (matches(archive)) AuditArchives.SelectedItems.Add(archive);
     }
 
     private void UpdateAuditButtons()
     {
         int count = AuditArchives.Items.Count;
         int selected = AuditArchives.SelectedItems.Count;
-        AuditSelection.IsEnabled = !busy && count > 0;
-        ToggleAudit.Text = count > 0 && selected == count ? "Deselect all" : "Select all";
-        AuditDelete.IsEnabled = AuditInstall.IsEnabled = AuditUninstall.IsEnabled = !busy && selected > 0;
+        ToggleAudit.IsEnabled = AuditSelection.IsEnabled = !busy && count > 0;
+        ToggleAudit.Content = selected > 0 ? "Select none" : "Select all";
+        AuditExport.IsEnabled = AuditDelete.IsEnabled = AuditInstall.IsEnabled = AuditUninstall.IsEnabled = !busy && selected > 0;
     }
 
     private string[] SelectedAuditArchives() => AuditArchives.SelectedItems.Cast<StoredArchive>().Select(a => a.Name)
@@ -283,6 +289,31 @@ public sealed partial class MainWindow : Window
             if (parent is ScrollViewer viewer) return viewer;
         return null;
     }
+
+    private async void ExportAuditArchives(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        var names = SelectedAuditArchives();
+        try
+        {
+            var picker = new FileSavePicker(AppWindow.Id)
+            {
+                SuggestedFileName = "Servitor Mods",
+                DefaultFileExtension = ".zip"
+            };
+            picker.FileTypeChoices.Add("ZIP archive", [".zip"]);
+            var file = await picker.PickSaveFileAsync();
+            if (file == null) return;
+
+            var destination = file.Path;
+            var count = names.Length == 1 ? "1 archive" : $"{names.Length} archives";
+            Output.Text = $"Exporting {count}…";
+            deferClose = true;
+            await Task.Run(() => library!.ExportArchives(names, destination));
+            Output.Text = $"Exported {count} to {destination}.";
+        }
+        catch (Exception error) { Output.Text = $"Could not export archives. {error.Message}"; }
+        finally { deferClose = false; }
+    });
 
     private async void DeleteAuditArchives(object sender, RoutedEventArgs e) => await Run(async () =>
     {
@@ -723,7 +754,6 @@ public sealed partial class MainWindow : Window
         var deployment = review;
         if (busy || deployment == null) return;
         await Run(InstallCurrent);
-        if (closeRequested) Close();
 
         async Task InstallCurrent()
         {
@@ -733,7 +763,7 @@ public sealed partial class MainWindow : Window
             var name = Path.GetFileName(batch == null ? ArchivePath.Text : batch.Archives[batch.Index].Path);
             bool uninstall = deployment.Mode == DeploymentMode.Uninstall;
             Output.Text = $"{(uninstall ? "Uninstalling" : "Installing")} {name}…";
-            installing = true;
+            deferClose = true;
             cachedReport = null;
             try
             {
@@ -757,7 +787,7 @@ public sealed partial class MainWindow : Window
                 batch.Issues.Add($"{name} — {(uninstall ? "Uninstallation" : "Installation")} failed. {error.Message}");
                 batch.FailedReviews++;
             }
-            finally { installing = false; }
+            finally { deferClose = false; }
             if (closeRequested) return;
             if (batch == null) await FinishReview($"{(uninstall ? "Uninstalled" : "Installed")} {name}.");
             else await ReviewNext();

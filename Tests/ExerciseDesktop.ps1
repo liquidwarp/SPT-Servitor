@@ -12,7 +12,7 @@ function Wait-For([string]$description, [scriptblock]$find) {
         catch [Windows.Automation.ElementNotAvailableException] {}
         Start-Sleep -Milliseconds 100
     }
-    $visible = if ($window) {
+    $visible = if ($window -and $description -ne 'archive picker') {
         ($window.FindAll($scope, $any) | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -First 45) -join ', '
     }
     throw "Timed out waiting for $description. Controls: $visible"
@@ -131,39 +131,50 @@ function Import-Archive([string]$path = $Source) {
     if (!$TestRename) { Keep-ArchiveNames @($path) }
 }
 
-function Select-Archives([string[]]$paths, [string]$damagedPath) {
-    Invoke-Control $window ('Browse' + [char]0x2026)
-    $byClass = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
-    $byId = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')
-    $dialog = Wait-For 'archive picker' {
-        foreach ($candidate in $window.FindAll($scope, $byClass)) {
-            if ($candidate.FindFirst($scope, $byId) -and (Named $candidate 'Open')) { return $candidate }
-        }
-    }
+function Submit-ArchivePicker([string]$names) {
     if (-not ('PickerInput' -as [type])) { Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class PickerInput {
+    private delegate bool Callback(IntPtr hwnd, IntPtr param);
+    [DllImport("user32")] private static extern bool EnumChildWindows(IntPtr hwnd, Callback callback, IntPtr state);
+    [DllImport("user32")] private static extern int GetDlgCtrlID(IntPtr hwnd);
     [DllImport("user32")] private static extern IntPtr GetDlgItem(IntPtr parent, int id);
-    [DllImport("user32", CharSet=CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int size);
     [DllImport("user32", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wparam, string text);
     [DllImport("user32")] private static extern bool PostMessage(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam);
-    public static void SetFileNames(IntPtr dialog, string names) {
-        var filename = GetDlgItem(dialog, 1148);
-        if (filename == IntPtr.Zero) throw new InvalidOperationException("Picker filename control missing.");
-        var combo = FindWindowEx(filename, IntPtr.Zero, "ComboBox", null);
-        if (combo == IntPtr.Zero) throw new InvalidOperationException("Picker filename combo missing.");
-        var field = FindWindowEx(combo, IntPtr.Zero, "Edit", null);
-        if (field == IntPtr.Zero) throw new InvalidOperationException("Picker filename edit missing.");
+    public static bool TrySetFileNames(IntPtr dialog, string names) {
+        // Open and Save As host the filename edit in different containers.
+        var field = IntPtr.Zero;
+        EnumChildWindows(dialog, (edit, state) => {
+            int id = GetDlgCtrlID(edit);
+            if (id != 1148 && id != 1001) return true;
+            var cls = new System.Text.StringBuilder(64);
+            GetClassName(edit, cls, cls.Capacity);
+            if (cls.ToString() != "Edit") return true;
+            field = edit;
+            return false;
+        }, IntPtr.Zero);
+        if (field == IntPtr.Zero) return false;
         SendMessage(field, 0x000C, IntPtr.Zero, names);
-        PostMessage(dialog, 0x0111, new IntPtr(1), GetDlgItem(dialog, 1)); // WM_COMMAND / IDOK
+        return PostMessage(dialog, 0x0111, new IntPtr(1), GetDlgItem(dialog, 1)); // WM_COMMAND / IDOK
     }
 }
 '@
     }
+    $byClass = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
+    $null = Wait-For 'archive picker' {
+        foreach ($dialog in $window.FindAll($scope, $byClass)) {
+            if ([PickerInput]::TrySetFileNames([IntPtr]::new($dialog.Current.NativeWindowHandle), $names)) { return $true }
+        }
+    }
+}
+
+function Select-Archives([string[]]$paths, [string]$damagedPath) {
+    Invoke-Control $window ('Browse' + [char]0x2026)
     $selection = if ($damagedPath) { $paths + $damagedPath } else { $paths }
     $names = ($selection | ForEach-Object { '"' + $_ + '"' }) -join ' '
-    [PickerInput]::SetFileNames([IntPtr]::new($dialog.Current.NativeWindowHandle), $names)
+    Submit-ArchivePicker $names
     if (!$TestRename) { Keep-ArchiveNames $paths }
 }
 
@@ -187,7 +198,7 @@ function Test-AuditActions {
     $null = Wait-For 'stored archive preview' { Named $window 'Copy preview' }
     Invoke-Control $window 'Cancel'
     Copy-Item -LiteralPath $Source -Destination $copy
-    foreach ($fixture in 'Batch A.zip', 'Partial.zip') {
+    foreach ($fixture in 'Batch A.zip', 'Partial.zip', 'Server.zip') {
         Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Source) $fixture) -Destination (Split-Path -Parent $copy)
     }
     $list = Wait-Archives
@@ -205,16 +216,38 @@ function Test-AuditActions {
             if ($flyout.Current.ExpandCollapseState -eq 'Collapsed') { $flyout.Expand() }
         }
         $command.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-        $null = Wait-For "$label to select the expected archives" {
+        Wait-ArchiveSelection $expected
+    }
+    function Wait-ArchiveSelection([string[]]$expected) {
+        $null = Wait-For "archive selection [$($expected -join ', ')]" {
             $rows = $list.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
             $names = @($rows | ForEach-Object { $_.Current.Name } | Sort-Object)
             ($names -join '|') -eq (($expected | Sort-Object) -join '|')
         }
     }
-    Choose-Selection 'Select all' @($original, $name, 'Batch A.zip', 'Partial.zip')
-    Choose-Selection 'Deselect all' @()
+    Toggle-List 'ToggleAudit' 'Select all'
+    Wait-ArchiveSelection @($original, $name, 'Batch A.zip', 'Partial.zip', 'Server.zip')
+    Toggle-List 'ToggleAudit' 'Select none'
+    Wait-ArchiveSelection @()
     if ((Named-Button $window 'Delete').Current.IsEnabled) { throw 'Delete is enabled without an archive selection.' }
-    Choose-Selection 'Select uninstalled' @('Batch A.zip')
+    $export = 'Export' + [char]0x2026
+    if ((Named-Button $window $export).Current.IsEnabled) { throw 'Export is enabled without an archive selection.' }
+    Choose-Selection 'Select uninstalled' @('Batch A.zip', 'Server.zip')
+    Choose-Selection 'Select client-only mods' @('Partial.zip')
+    Toggle-List 'ToggleAudit' 'Select none'
+    Wait-ArchiveSelection @()
+    Choose-Selection 'Select server-only mods' @('Server.zip')
+    Choose-Selection 'Select server & client mods' @($original, $name)
+    $destination = Join-Path (Split-Path -Parent $Source) 'Selected mods.zip'
+    Invoke-Control $window $export
+    Submit-ArchivePicker $destination
+    $null = Wait-For 'export summary' { Named $window "Exported 2 archives to $destination." }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($destination)
+    try {
+        if ($zip.Entries.Count -ne 2 -or !$zip.GetEntry($original) -or !$zip.GetEntry($name)) { throw 'Exported the wrong archives.' }
+    } finally { $zip.Dispose() }
+    Choose-Selection 'Select client-only mods' @('Partial.zip')
     Choose-Selection 'Select installed' @($original, $name)
     Invoke-Control $window 'Uninstall'
     $null = Wait-For 'uninstall review of both stored archives' { Named $window 'Uninstall & next' }
