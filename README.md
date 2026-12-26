@@ -1,16 +1,11 @@
 # Servitor
 
-Servitor is a primitive SPT mod manager.
-
-Servitor holds no state beyond the SPT instance and its archive library. Instance and archive contents are scanned on-demand to determine state.
-
-See it as an archive manager with some SPT bells and whistles more than a fully fledged mod manager.
+Servitor manages mod archives for SPT. It scans your installation and archive library on demand to see which files are installed.
 
 ## Requirements
 
 - Windows 10 version 1809 (build 17763) or later, on x64.
 - [7-Zip for Windows](https://www.7-zip.org/download.html), even for ZIP files. Servitor looks for `7z.exe` in the registered installation folder or the standard Program Files locations.
-- An SPT 4.1+ install.
 
 ## Getting started
 
