@@ -64,6 +64,7 @@ function Test-LaunchSpt {
     $runtime = [IO.Directory]::CreateDirectory((Join-Path $Game 'SPT_Runtime')).FullName
     $server = Join-Path $runtime 'SPT.Server.exe'
     $launcher = Join-Path $runtime 'SPT.Launcher.exe'
+    $checkMods = Join-Path $Game 'CheckMods-win-x64.exe'
     Add-Type -OutputAssembly $server -OutputType WindowsApplication -TypeDefinition @'
 using System.Diagnostics;
 using System.IO;
@@ -72,11 +73,30 @@ class Program {
     static void Main() {
         var self = Process.GetCurrentProcess();
         File.WriteAllText(self.ProcessName + ".started", self.Id.ToString());
+        if (self.ProcessName == "CheckMods-win-x64") return;
         for (int i = 0; i < 600 && !File.Exists("stop"); i++) Thread.Sleep(50);
     }
 }
 '@
     try {
+        $check = Wait-For 'CheckMods button' { Named-Button $window 'CheckMods' }
+        if ($check.Current.IsEnabled -or $check.Current.HelpText -notlike '*not installed*CheckMods-win-x64.exe*') {
+            throw 'Missing CheckMods should be disabled with installation instructions.'
+        }
+        $launch = Named-Button $window 'Launch SPT'
+        if ($check.Current.BoundingRectangle.Right -gt $launch.Current.BoundingRectangle.Left) {
+            throw 'CheckMods should be left of Launch SPT.'
+        }
+        [IO.File]::Copy($server, $checkMods)
+        Invoke-Control $window 'Refresh'
+        Invoke-Control $window 'CheckMods'
+        $null = Wait-For 'CheckMods in the selected SPT folder' { [IO.File]::Exists((Join-Path $Game 'CheckMods-win-x64.started')) }
+        Get-Process -Name 'CheckMods-win-x64' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -eq $checkMods } | Wait-Process -Timeout 5
+        [IO.File]::Delete($checkMods)
+        Invoke-Control $window 'Refresh'
+        $null = Wait-For 'removed CheckMods' { !$check.Current.IsEnabled -and $check.Current.HelpText -like '*not installed*' }
+
         Invoke-Control $window 'Launch SPT'
         $null = Wait-For 'missing launcher' { Named $window 'Could not launch SPT. SPT.Launcher.exe was not found in SPT_Runtime.' }
         [IO.File]::Copy($server, $launcher)

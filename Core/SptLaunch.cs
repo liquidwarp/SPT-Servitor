@@ -8,6 +8,15 @@ namespace Servitor.Core;
 
 public static class SptLaunch
 {
+    public const string CheckModsFileName = "CheckMods-win-x64.exe";
+
+    public static void StartCheckMods(string game)
+    {
+        var root = GamePaths.GameRoot(game);
+        var path = GamePaths.Target(root, CheckModsFileName);
+        using var process = Process.Start(new ProcessStartInfo(path) { WorkingDirectory = root });
+    }
+
     public static async Task<string> StartAsync(string game, CancellationToken cancellation)
     {
         var (serverPath, launcherPath) = GamePaths.LaunchPaths(game);

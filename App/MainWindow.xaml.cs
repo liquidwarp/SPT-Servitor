@@ -64,6 +64,10 @@ public sealed partial class MainWindow : Window
         ModeSelector.SelectionChanged += ChangeMode;
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Servitor.ico"));
         fileDrop = new(this, DropArchives);
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated) UpdateCheckModsButton();
+        };
         AppWindow.Closing += (_, args) =>
         {
             launchWait?.Cancel();
@@ -142,6 +146,7 @@ public sealed partial class MainWindow : Window
         ToggleInstall.IsEnabled = !busy && installRows.Any(r => r.CanSelect);
         ArchivePath.IsEnabled = BrowseButton.IsEnabled = GameButton.IsEnabled && library != null;
         LaunchButton.IsEnabled = launchWait != null || BrowseButton.IsEnabled;
+        UpdateCheckModsButton();
         RefreshButton.Visibility = ShowingReport ? Visibility.Visible : Visibility.Collapsed;
         RefreshButton.IsEnabled = ShowingReport && !busy && library != null;
         AuditArchives.IsEnabled = !busy;
@@ -201,6 +206,29 @@ public sealed partial class MainWindow : Window
         }
         Output.Text = library.UnreadableArchives.Count == 0 ? "" :
             $"Could not read {string.Join(", ", library.UnreadableArchives)} while loading stored archives.";
+    }
+
+    private void UpdateCheckModsButton()
+    {
+        bool installed = library != null && File.Exists(Path.Combine(library.Game, SptLaunch.CheckModsFileName));
+        CheckModsButton.IsEnabled = installed && BrowseButton.IsEnabled;
+        string hint = library == null ? "Select an SPT folder to use CheckMods."
+            : installed ? "Run CheckMods in the selected SPT folder."
+            : $"CheckMods is not installed. Place {SptLaunch.CheckModsFileName} in the selected SPT folder.";
+        // The host can still receive pointer events when the button is disabled.
+        ToolTipService.SetToolTip(CheckModsHost, hint);
+        AutomationProperties.SetHelpText(CheckModsButton, hint);
+    }
+
+    private void LaunchCheckMods(object sender, RoutedEventArgs e)
+    {
+        if (library == null || !CheckModsButton.IsEnabled) return;
+        try { SptLaunch.StartCheckMods(library.Game); }
+        catch (Exception error)
+        {
+            Output.Text = $"Could not launch CheckMods. {error.Message}";
+            UpdateCheckModsButton();
+        }
     }
 
     private async void LaunchSpt(object sender, RoutedEventArgs e)

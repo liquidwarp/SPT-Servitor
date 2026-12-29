@@ -90,8 +90,13 @@
                                 <SelectorBarItem x:Name="UninstallMode" Text="Uninstall" AutomationProperties.Name="Uninstall mode"/>
                             </SelectorBar>
                             <TextBlock x:Name="VersionLabel" Grid.Column="1" Style="{StaticResource ConsoleLabel}" VerticalAlignment="Center"/>
-                            <Button x:Name="LaunchButton" Grid.Column="2" Content="Launch SPT" Click="LaunchSpt"
-                                    ToolTipService.ToolTip="Start the server and open the launcher when the server is ready."/>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                                <Grid x:Name="CheckModsHost" Background="Transparent">
+                                    <Button x:Name="CheckModsButton" Content="CheckMods" Click="LaunchCheckMods"/>
+                                </Grid>
+                                <Button x:Name="LaunchButton" Content="Launch SPT" Click="LaunchSpt"
+                                        ToolTipService.ToolTip="Start the server and open the launcher when the server is ready."/>
+                            </StackPanel>
                         </Grid>
 
                         <Grid Style="{StaticResource ConsolePanel}" Padding="12,8" RowSpacing="6" ColumnSpacing="8"
